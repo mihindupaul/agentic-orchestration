@@ -56,14 +56,22 @@ class Scanner:
     it by the gripper."""
 
     def __init__(self, world, clock, timing, faults, arm):
-        self.world, self.clock, self.timing, self.faults, self.arm = world, clock, timing, faults, arm
+        self.world, self.clock, self.timing, self.faults, self.arm = (
+            world,
+            clock,
+            timing,
+            faults,
+            arm,
+        )
         self.busy = False
 
     async def handle(self, line: str) -> str:
         cmd = line.strip().upper()
         if cmd == "STATUS":
             present = self.world.vial_at("scanner", self.arm.pose) is not None
-            return f"OK,{'BUSY' if self.busy else 'IDLE'},{'VIAL' if present else 'EMPTY'}"
+            return (
+                f"OK,{'BUSY' if self.busy else 'IDLE'},{'VIAL' if present else 'EMPTY'}"
+            )
         if cmd != "TRIG":
             return "ERR,UNKNOWN_COMMAND"
         if self.busy:
@@ -102,19 +110,30 @@ class Heater:
     STEP_S = 0.05
 
     def __init__(self, world, clock, spec, faults, arm):
-        self.world, self.clock, self.spec, self.faults, self.arm = world, clock, spec, faults, arm
+        self.world, self.clock, self.spec, self.faults, self.arm = (
+            world,
+            clock,
+            spec,
+            faults,
+            arm,
+        )
         self.celsius = spec.ambient_c
         self.target: float | None = None
-        self._setpoint = spec.ambient_c      # what the block is actually driven toward
-        self._overshoot = False              # fault: aim above the target until the peak is reached
-        self._plateau = False                # fault: never get closer than timeout_short_c
+        self._setpoint = spec.ambient_c  # what the block is actually driven toward
+        self._overshoot = False  # fault: aim above the target until the peak is reached
+        self._plateau = False  # fault: never get closer than timeout_short_c
         self._in_band_s = 0.0
         self._t = clock.now()
 
     def reset(self) -> None:
         """Simulator reset (admin): off and back at ambient at once."""
         self.celsius = self._setpoint = self.spec.ambient_c
-        self.target, self._overshoot, self._plateau, self._in_band_s = None, False, False, 0.0
+        self.target, self._overshoot, self._plateau, self._in_band_s = (
+            None,
+            False,
+            False,
+            0.0,
+        )
         self._t = self.clock.now()
 
     @property
@@ -128,7 +147,7 @@ class Heater:
         """Advance the temperature to the current simulated time."""
         now, sp = self.clock.now(), self.spec
         elapsed, self._t = now - self._t, now
-        if elapsed > 1800:                    # long idle: everything has settled, skip the integration
+        if elapsed > 1800:  # long idle: everything has settled, skip the integration
             self.celsius = self._setpoint
             elapsed = sp.stable_hold_s
         steps = max(0, int(elapsed / self.STEP_S + 0.5))
@@ -139,7 +158,10 @@ class Heater:
             self.celsius += rate * dt
             if self._overshoot and self.celsius >= self.target + sp.overshoot_c - 0.05:
                 self._overshoot, self._setpoint = False, self.target
-            if self.target is not None and abs(self.celsius - self.target) <= sp.stable_band_c:
+            if (
+                self.target is not None
+                and abs(self.celsius - self.target) <= sp.stable_band_c
+            ):
                 self._in_band_s += dt
             else:
                 self._in_band_s = 0.0
@@ -172,7 +194,12 @@ class Heater:
             target = self.spec.ambient_c if self.target is None else self.target
             return f"T,{self.celsius:.1f},{target:.1f},{self.state}"
         if cmd == "OFF":
-            self.target, self._setpoint, self._overshoot, self._in_band_s = None, self.spec.ambient_c, False, 0.0
+            self.target, self._setpoint, self._overshoot, self._in_band_s = (
+                None,
+                self.spec.ambient_c,
+                False,
+                0.0,
+            )
             self.world.log("heater", state="off")
             return "OK,OFF"
         if cmd != "SET":

@@ -15,17 +15,25 @@ from .kinematics import ik
 MODE_DISABLED, MODE_IDLE, MODE_RUNNING, MODE_ERROR, MODE_COLLISION = 4, 5, 7, 9, 11
 
 OK = 0
-ERR_STATE = -1          # command not allowed in the current state
-ERR_UNREACHABLE = -2    # target outside workspace or joint limits
+ERR_STATE = -1  # command not allowed in the current state
+ERR_UNREACHABLE = -2  # target outside workspace or joint limits
 ERR_Z_RANGE = -3
 ERR_BAD_ARGS = -4
 
-STEP_S = 0.01           # simulated seconds per pose update (fine enough for smooth 30 fps display)
+STEP_S = (
+    0.01  # simulated seconds per pose update (fine enough for smooth 30 fps display)
+)
 
 
 class Arm:
     def __init__(self, world, clock, layout: Layout, timing: Timing, faults):
-        self.world, self.clock, self.layout, self.timing, self.faults = world, clock, layout, timing, faults
+        self.world, self.clock, self.layout, self.timing, self.faults = (
+            world,
+            clock,
+            layout,
+            timing,
+            faults,
+        )
         self.pose = list(layout.home)
         self.mode = MODE_DISABLED
         self.error_id = 0
@@ -147,7 +155,9 @@ class Arm:
 
     def _fail(self, mode: int, code: int, msg: str) -> None:
         self.mode, self.error_id, self.error_msg = mode, code, msg
-        self.world.log("arm_error", code=code, msg=msg, pose=[round(v, 1) for v in self.pose])
+        self.world.log(
+            "arm_error", code=code, msg=msg, pose=[round(v, 1) for v in self.pose]
+        )
 
     @property
     def queue_len(self) -> int:
@@ -158,7 +168,7 @@ class Arm:
             item = await self._queue.get()
             try:
                 if self.mode in (MODE_ERROR, MODE_COLLISION, MODE_DISABLED):
-                    continue                     # queue was invalidated by a failure
+                    continue  # queue was invalidated by a failure
                 if item[0] == "move":
                     await self._do_move(item[2])
                 else:
@@ -180,12 +190,18 @@ class Arm:
                 _, rack, r, c = hit
                 if (r, c) in rack.wells:
                     return "occupied_well"
-            if (self.world.station_at(tx, ty) == "balance" and self.world.pan is not None
-                    and self.world.held is not None):
+            if (
+                self.world.station_at(tx, ty) == "balance"
+                and self.world.pan is not None
+                and self.world.held is not None
+            ):
                 return "occupied_pan"
             station = self.world.station_at(tx, ty)
-            if (station in self.world.in_well and self.world.in_well[station] is not None
-                    and self.world.held is not None):
+            if (
+                station in self.world.in_well
+                and self.world.in_well[station] is not None
+                and self.world.held is not None
+            ):
                 return f"occupied_{station}"
         return ""
 
@@ -194,8 +210,11 @@ class Arm:
         sx, sy, sz, sr = self.pose
         tx, ty, tz, tr = target
         sf = self.speed_factor / 100.0
-        dur = (math.hypot(tx - sx, ty - sy) / (t.xy_speed * sf)
-               + abs(tz - sz) / (t.z_speed * sf) + t.overhead_s)
+        dur = (
+            math.hypot(tx - sx, ty - sy) / (t.xy_speed * sf)
+            + abs(tz - sz) / (t.z_speed * sf)
+            + t.overhead_s
+        )
         reason = self._collision_reason(target)
         if not reason and self.faults.consume("arm_collision"):
             reason = "injected_collision"
@@ -205,7 +224,12 @@ class Arm:
             if self.mode in (MODE_ERROR, MODE_COLLISION, MODE_DISABLED):
                 return
             f = stop_frac * i / steps
-            self.pose = [sx + (tx - sx) * f, sy + (ty - sy) * f, sz + (tz - sz) * f, sr + (tr - sr) * f]
+            self.pose = [
+                sx + (tx - sx) * f,
+                sy + (ty - sy) * f,
+                sz + (tz - sz) * f,
+                sr + (tr - sr) * f,
+            ]
             await self.clock.sleep(dur * stop_frac / steps)
         if reason:
             self._flush_after_failure()

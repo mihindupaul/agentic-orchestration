@@ -29,9 +29,14 @@ from simulator.simulator import load_demo_racks
 
 from . import scene
 
-MARKER_TYPES = {"cube": Marker.CUBE, "sphere": Marker.SPHERE, "cylinder": Marker.CYLINDER,
-                "text": Marker.TEXT_VIEW_FACING, "triangles": Marker.TRIANGLE_LIST}
-FULL_REFRESH_S = 5.0     # resend every marker now and then so a late RViz catches up
+MARKER_TYPES = {
+    "cube": Marker.CUBE,
+    "sphere": Marker.SPHERE,
+    "cylinder": Marker.CYLINDER,
+    "text": Marker.TEXT_VIEW_FACING,
+    "triangles": Marker.TRIANGLE_LIST,
+}
+FULL_REFRESH_S = 5.0  # resend every marker now and then so a late RViz catches up
 
 
 class SimNode(Node):
@@ -43,13 +48,17 @@ class SimNode(Node):
         self.declare_parameter("scene_hz", 15.0)
         self.declare_parameter("demo_racks", True)
 
-        self.sim = Simulator(timing=Timing(time_scale=float(self.get_parameter("time_scale").value)))
+        self.sim = Simulator(
+            timing=Timing(time_scale=float(self.get_parameter("time_scale").value))
+        )
         if self.get_parameter("demo_racks").value:
             load_demo_racks(self.sim.world)
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.js_pub = self.create_publisher(JointState, "joint_states", 10)
-        self.static_pub = self.create_publisher(MarkerArray, "workcell/scene_static", latched)
+        self.static_pub = self.create_publisher(
+            MarkerArray, "workcell/scene_static", latched
+        )
         self.scene_pub = self.create_publisher(MarkerArray, "workcell/scene", 10)
         self.state_pub = self.create_publisher(String, "workcell/state", 10)
         self.event_pub = self.create_publisher(String, "workcell/events", 50)
@@ -63,10 +72,14 @@ class SimNode(Node):
         threading.Thread(target=self._serve, args=(ready,), daemon=True).start()
         if not ready.wait(timeout=5.0) or self._boot_error:
             # Usually another simulator still holds the ports; publishing a frozen arm next to it makes RViz flicker.
-            raise RuntimeError(f"simulator did not start: {self._boot_error or 'timeout'}")
+            raise RuntimeError(
+                f"simulator did not start: {self._boot_error or 'timeout'}"
+            )
 
         self.static_pub.publish(self._array(scene.static_markers(self.sim.layout)))
-        self.create_timer(1.0 / float(self.get_parameter("joint_hz").value), self._publish_joints)
+        self.create_timer(
+            1.0 / float(self.get_parameter("joint_hz").value), self._publish_joints
+        )
         self._scene_period = 1.0 / float(self.get_parameter("scene_hz").value)
         self.create_timer(self._scene_period, self._publish_scene)
 
@@ -86,8 +99,10 @@ class SimNode(Node):
 
     def _on_loop(self, fn):
         """Run `fn` on the simulator's thread so state is never read mid-update."""
+
         async def call():
             return fn()
+
         return asyncio.run_coroutine_threadsafe(call(), self._loop).result(timeout=1.0)
 
     # ------------------------------------------------------------- publishing
@@ -100,8 +115,13 @@ class SimNode(Node):
         self.js_pub.publish(msg)
 
     def _publish_scene(self) -> None:
-        snap, state, events = self._on_loop(lambda: (
-            scene.snapshot(self.sim), json.dumps(self.sim.state()), self.sim.world.events[self._events_sent:]))
+        snap, state, events = self._on_loop(
+            lambda: (
+                scene.snapshot(self.sim),
+                json.dumps(self.sim.state()),
+                self.sim.world.events[self._events_sent :],
+            )
+        )
         markers = scene.dynamic_markers(snap, self.sim.layout)
         self._since_full += self._scene_period
         full = self._since_full >= FULL_REFRESH_S
@@ -127,13 +147,20 @@ class SimNode(Node):
             m.header.frame_id = d["frame"]
             m.header.stamp = stamp
             m.frame_locked = d["frame"] != "world"
-            m.ns, m.id, m.type, m.action = d["ns"], d["id"], MARKER_TYPES[d["type"]], Marker.ADD
+            m.ns, m.id, m.type, m.action = (
+                d["ns"],
+                d["id"],
+                MARKER_TYPES[d["type"]],
+                Marker.ADD,
+            )
             m.pose.position.x, m.pose.position.y, m.pose.position.z = d["xyz"]
             m.pose.orientation.z = math.sin(d["yaw"] / 2)
             m.pose.orientation.w = math.cos(d["yaw"] / 2)
             m.scale.x, m.scale.y, m.scale.z = d["scale"]
             if d["type"] == "text":
-                m.scale.x = m.scale.y = m.scale.z     # RViz2 spaces words badly when x/y are 0
+                m.scale.x = m.scale.y = (
+                    m.scale.z
+                )  # RViz2 spaces words badly when x/y are 0
                 m.text = d["text"]
             m.points = [Point(x=x, y=y, z=z) for x, y, z in d["points"]]
             m.color.r, m.color.g, m.color.b, m.color.a = d["rgba"]

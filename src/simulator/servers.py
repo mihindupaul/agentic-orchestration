@@ -57,7 +57,9 @@ class ArmProtocol:
                 return reply(OK, ",".join(f"{v:.3f}" for v in arm.pose))
             if key == "getangle":
                 j = ik(arm.layout, arm.pose[0], arm.pose[1]) or (0.0, 0.0)
-                return reply(OK, f"{j[0]:.3f},{j[1]:.3f},{arm.pose[2]:.3f},{arm.pose[3]:.3f}")
+                return reply(
+                    OK, f"{j[0]:.3f},{j[1]:.3f},{arm.pose[2]:.3f},{arm.pose[3]:.3f}"
+                )
             if key == "speedfactor":
                 return reply(arm.set_speed(int(_floats(args)[0])))
             if key in ("movl", "movj"):
@@ -83,14 +85,17 @@ async def serve_arm(protocol: ArmProtocol, host: str, port: int):
         try:
             while data := await reader.read(4096):
                 buf += data.decode(errors="ignore")
-                while (m := CMD_RE.search(buf)):
-                    buf = buf[m.end():]
-                    writer.write((await protocol.execute(m.group(1), m.group(2)) + "\n").encode())
+                while m := CMD_RE.search(buf):
+                    buf = buf[m.end() :]
+                    writer.write(
+                        (await protocol.execute(m.group(1), m.group(2)) + "\n").encode()
+                    )
                     await writer.drain()
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
             writer.close()
+
     return await asyncio.start_server(handler, host, port)
 
 
@@ -105,6 +110,7 @@ async def serve_feedback(sim, host: str, port: int, period_s: float = 0.1):
             pass
         finally:
             writer.close()
+
     return await asyncio.start_server(handler, host, port)
 
 
@@ -121,6 +127,7 @@ async def serve_lines(handle, host: str, port: int):
             pass
         finally:
             writer.close()
+
     return await asyncio.start_server(handler, host, port)
 
 
@@ -138,4 +145,5 @@ async def serve_admin(sim, host: str, port: int):
             pass
         finally:
             writer.close()
+
     return await asyncio.start_server(handler, host, port)

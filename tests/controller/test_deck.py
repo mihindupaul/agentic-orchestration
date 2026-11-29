@@ -18,7 +18,9 @@ def test_deck_matches_the_simulated_workcell():
         b = deck.bay(n)
         for well in ("A1", "A12", "H1", "H12", "D7"):
             row, col = parse_well(well)
-            assert math.dist(b.well_xy(row, col), sim.world.well_xy(rack, row, col)) < 0.01, (n, well)
+            assert (
+                math.dist(b.well_xy(row, col), sim.world.well_xy(rack, row, col)) < 0.01
+            ), (n, well)
     for name, xy in deck.stations.items():
         assert math.dist(xy, sim.layout.station_xy(name)) < 0.01, name
 

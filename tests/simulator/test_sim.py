@@ -12,7 +12,18 @@ from simulator import Simulator, Timing
 from simulator.kinematics import fk, ik
 from simulator.config import Layout
 
-FREE = {k: 0 for k in ("arm_dashboard", "arm_motion", "arm_feedback", "balance", "scanner", "heater", "admin")}
+FREE = {
+    k: 0
+    for k in (
+        "arm_dashboard",
+        "arm_motion",
+        "arm_feedback",
+        "balance",
+        "scanner",
+        "heater",
+        "admin",
+    )
+}
 
 
 class Line:
@@ -30,7 +41,14 @@ class Raw:
 
     async def connect(self, ports: dict) -> "Raw":
         self._writers = []
-        for name in ("arm_dashboard", "arm_motion", "balance", "scanner", "heater", "admin"):
+        for name in (
+            "arm_dashboard",
+            "arm_motion",
+            "balance",
+            "scanner",
+            "heater",
+            "admin",
+        ):
             r, w = await asyncio.open_connection("127.0.0.1", ports[name])
             self._writers.append(w)
             setattr(self, name.removeprefix("arm_"), Line(r, w))
@@ -43,7 +61,11 @@ class Raw:
             await w.wait_closed()
 
     async def arm(self, cmd: str) -> tuple:
-        port = self.motion if cmd.split("(")[0] in ("MovL", "MovJ", "ToolDO", "Sync") else self.dash
+        port = (
+            self.motion
+            if cmd.split("(")[0] in ("MovL", "MovJ", "ToolDO", "Sync")
+            else self.dash
+        )
         m = re.match(r"(-?\d+),\{(.*?)\},", await port.ask(cmd))
         return int(m.group(1)), m.group(2)
 
@@ -77,6 +99,7 @@ def run(coro_fn):
         finally:
             await orch.close()
             await sim.stop()
+
     return asyncio.run(main())
 
 
@@ -88,7 +111,11 @@ def test_layout_is_reachable():
     for slot, rack in sim.world.racks.items():
         for row in (0, 7):
             for col in (0, 11):
-                assert ik(lay, *sim.world.well_xy(rack, row, col)) is not None, (slot, row, col)
+                assert ik(lay, *sim.world.well_xy(rack, row, col)) is not None, (
+                    slot,
+                    row,
+                    col,
+                )
 
 
 def test_ik_fk_roundtrip():
@@ -105,6 +132,7 @@ def test_motion_refused_when_disabled():
         await orch.arm_ok("DisableRobot()")
         code, _ = await orch.arm("MovL(0,215,100,0)")
         assert code == -1
+
     run(job)
 
 
@@ -113,22 +141,24 @@ def test_unreachable_and_unknown_command():
         assert (await orch.arm("MovL(0,700,100,0)"))[0] == -2
         raw = await orch.motion.ask("Mov(1,2,3,4)")
         assert raw.startswith("-10000,")
+
     run(job)
 
 
 def test_low_lateral_move_collides_and_needs_clear_error():
     async def job(sim, orch):
         await orch.goto(0, 215, 100)
-        await orch.goto(0, 215, 30)          # vertical descent is fine
+        await orch.goto(0, 215, 30)  # vertical descent is fine
         await orch.sync()
         code, _ = await orch.arm("MovL(100,250,30,0)")
-        assert code == 0                       # accepted, fails while executing
+        assert code == 0  # accepted, fails while executing
         await asyncio.sleep(0.3)
         assert (await orch.arm("RobotMode()"))[1] == "11"
         assert (await orch.arm("MovL(0,215,100,0)"))[0] == -1
         await orch.arm_ok("ClearError()")
         assert (await orch.arm("RobotMode()"))[1] == "5"
         assert (await orch.arm("MovL(0,215,100,0)"))[0] == 0
+
     run(job)
 
 
@@ -146,6 +176,7 @@ def test_scanner_noread_fault_is_one_shot():
         await orch.adm(cmd="inject", fault="scanner_noread")
         assert await orch.scanner.ask("TRIG") == "NOREAD"
         assert await orch.scanner.ask("TRIG") == "OK,R1-A1"
+
     run(job)
 
 
@@ -164,6 +195,7 @@ def test_scan_without_vial_and_gripper_slip():
         assert await orch.arm_ok("ToolDI(1)") == "0"
         events = (await orch.adm(cmd="events"))["events"]
         assert any(e["event"] == "vial_dropped" for e in events)
+
     run(job)
 
 
@@ -203,6 +235,7 @@ def test_heater_refuses_without_vial_and_out_of_range():
         assert await orch.heater.ask("SET,101") == "ERR,RANGE"
         assert await orch.heater.ask("SET,hot") == "ERR,BAD_VALUE"
         assert await orch.heater.ask("STATUS") == "OK,OFF,VIAL"
+
     run(job)
 
 
@@ -221,15 +254,25 @@ def test_heater_ramps_then_becomes_stable_then_cools():
         assert target == 60.0 and state == "HEATING"
         readings = await heat_until(sim, orch, 60)
         t_stable = next(t for t, _c, _t, st in readings if st == "STABLE")
-        assert all(abs(c - 60) <= 0.5 for t, c, _t, _s in readings if t_stable - 3 <= t < t_stable)
-        assert not any(st == "STABLE" for t, _c, _t, st in readings if t < t_stable - 0.01)
-        assert max(c for _t, c, _tt, _s in readings) <= 60.05                                  # no overshoot
-        assert sim.state()["heater"]["state"] == "STABLE" and sim.state()["heater"]["target"] == 60.0
+        assert all(
+            abs(c - 60) <= 0.5
+            for t, c, _t, _s in readings
+            if t_stable - 3 <= t < t_stable
+        )
+        assert not any(
+            st == "STABLE" for t, _c, _t, st in readings if t < t_stable - 0.01
+        )
+        assert max(c for _t, c, _tt, _s in readings) <= 60.05  # no overshoot
+        assert (
+            sim.state()["heater"]["state"] == "STABLE"
+            and sim.state()["heater"]["target"] == 60.0
+        )
         assert sim.world.held.peak_c >= 59.5
         assert await orch.heater.ask("OFF") == "OK,OFF"
         await sim.clock.sleep(10)
         current, target, state = await temp(orch)
         assert 22 < current < 50 and target == 22.0 and state == "OFF"
+
     run(job)
 
 
@@ -241,8 +284,9 @@ def test_heater_timeout_fault_plateaus_short_of_target():
         readings = await heat_until(sim, orch, 120, step=2)
         assert all(state == "HEATING" for _t, _c, _tt, state in readings)
         assert abs(readings[-1][1] - 55.0) < 0.3
-        await orch.heater.ask("SET,60")                      # one-shot: the next SET heats normally
+        await orch.heater.ask("SET,60")  # one-shot: the next SET heats normally
         assert (await heat_until(sim, orch, 60, step=2))[-1][3] == "STABLE"
+
     run(job)
 
 
@@ -253,21 +297,31 @@ def test_heater_overshoot_fault_peaks_then_settles():
         await orch.heater.ask("SET,60")
         readings = await heat_until(sim, orch, 150)
         peak = max(c for _t, c, _tt, _s in readings)
-        assert 66.5 <= peak <= 68.5                          # about 8 C over, give or take the polling step
+        assert 66.5 <= peak <= 68.5  # about 8 C over, give or take the polling step
         assert readings[-1][3] == "STABLE" and abs(readings[-1][1] - 60) <= 0.5
+
     run(job)
 
 
 def _rack_corners(lay, cx, cy, phi):
     p = math.radians(phi)
     e_l, e_s = (math.sin(p), math.cos(p)), (math.cos(p), -math.sin(p))
-    return [(cx + a * lay.rack_len / 2 * e_l[0] + b * lay.rack_wid / 2 * e_s[0],
-             cy + a * lay.rack_len / 2 * e_l[1] + b * lay.rack_wid / 2 * e_s[1]) for a in (-1, 1) for b in (-1, 1)]
+    return [
+        (
+            cx + a * lay.rack_len / 2 * e_l[0] + b * lay.rack_wid / 2 * e_s[0],
+            cy + a * lay.rack_len / 2 * e_l[1] + b * lay.rack_wid / 2 * e_s[1],
+        )
+        for a in (-1, 1)
+        for b in (-1, 1)
+    ]
 
 
 def _on_deck(lay, x, y, margin=0.0):
     half = lay.deck_size / 2
-    return abs(x) <= half - margin and lay.deck_back_y + margin <= y <= lay.deck_back_y + lay.deck_size - margin
+    return (
+        abs(x) <= half - margin
+        and lay.deck_back_y + margin <= y <= lay.deck_back_y + lay.deck_size - margin
+    )
 
 
 def test_bays_and_wells_fit_the_deck_without_overlap():
@@ -293,16 +347,18 @@ def test_bays_and_wells_fit_the_deck_without_overlap():
 
 def test_reset_brings_back_the_demo_deck_without_dropping_connections():
     """The admin reset a demo uses between runs: same ports, same connections, a fresh cell."""
+
     async def job(sim, orch):
         from simulator.world import Vial
+
         await orch.goto(0, 215, 100)
         await orch.goto(0, 215, 30)
         await orch.sync()
-        await orch.arm("MovL(100,250,30,0)")                                  # collides: arm in error
+        await orch.arm("MovL(100,250,30,0)")  # collides: arm in error
         await asyncio.sleep(0.3)
         assert (await orch.arm("RobotMode()"))[1] == "11"
-        sim.world.held = Vial("x", "x", 1.8)                                  # a vial in the gripper ...
-        sim.world.in_well["heater"] = Vial("y", "y", 1.8)                     # ... and one in the heater
+        sim.world.held = Vial("x", "x", 1.8)  # a vial in the gripper ...
+        sim.world.in_well["heater"] = Vial("y", "y", 1.8)  # ... and one in the heater
         await orch.adm(cmd="load_rack", slot=5, barcode="EXTRA", fill=1.0)
         assert (await orch.heater.ask("SET,80")).startswith("OK")
         await orch.adm(cmd="inject", fault="scanner_noread", count=3)
@@ -310,21 +366,43 @@ def test_reset_brings_back_the_demo_deck_without_dropping_connections():
         assert (await orch.adm(cmd="reset"))["ok"]
 
         state = (await orch.adm(cmd="state"))["state"]
-        assert state["arm"]["mode"] == 4 and state["arm"]["error_id"] == 0   # home, disabled, no error
-        assert state["arm"]["pose"][:3] == list(sim.layout.home)[:3] and not state["arm"]["holding"]
-        assert state["heater"] == {"celsius": sim.heater_spec.ambient_c, "target": None, "state": "OFF"}
+        assert (
+            state["arm"]["mode"] == 4 and state["arm"]["error_id"] == 0
+        )  # home, disabled, no error
+        assert (
+            state["arm"]["pose"][:3] == list(sim.layout.home)[:3]
+            and not state["arm"]["holding"]
+        )
+        assert state["heater"] == {
+            "celsius": sim.heater_spec.ambient_c,
+            "target": None,
+            "state": "OFF",
+        }
         assert state["faults"] == {} or not any(state["faults"].values())
         assert sim.world.in_well == {"scanner": None, "heater": None}
         assert len((await orch.adm(cmd="rack_map", slot=3))["occupied"]) == 96
-        assert (await orch.adm(cmd="rack_map", slot=8)) == {"ok": True, "present": True, "barcode": "RACK008",
-                                                            "occupied": []}
+        assert (await orch.adm(cmd="rack_map", slot=8)) == {
+            "ok": True,
+            "present": True,
+            "barcode": "RACK008",
+            "occupied": [],
+        }
         assert not (await orch.adm(cmd="rack_map", slot=5))["present"]
-        assert len((await orch.adm(cmd="rack_map", slot=2))["occupied"]) == 96          # the red-capped rack
+        assert (
+            len((await orch.adm(cmd="rack_map", slot=2))["occupied"]) == 96
+        )  # the red-capped rack
         assert {v.cap for v in sim.world.racks[2].wells.values()} == {"red"}
         assert {v.cap for v in sim.world.racks[3].wells.values()} == {"blue"}
-        weights = [(await orch.adm(cmd="vial", slot=3, well=w))["vial"]["gross_g"] for w in ("A1", "H12")]
-        await orch.adm(cmd="reset")                                           # the same vials every time
-        assert weights == [(await orch.adm(cmd="vial", slot=3, well=w))["vial"]["gross_g"] for w in ("A1", "H12")]
-        await orch.arm_ok("EnableRobot()")                                    # the same connection still works
+        weights = [
+            (await orch.adm(cmd="vial", slot=3, well=w))["vial"]["gross_g"]
+            for w in ("A1", "H12")
+        ]
+        await orch.adm(cmd="reset")  # the same vials every time
+        assert weights == [
+            (await orch.adm(cmd="vial", slot=3, well=w))["vial"]["gross_g"]
+            for w in ("A1", "H12")
+        ]
+        await orch.arm_ok("EnableRobot()")  # the same connection still works
         assert (await orch.arm("MovL(0,215,100,0)"))[0] == 0
+
     run(job)

@@ -10,8 +10,18 @@ from simulator.simulator import load_demo_racks
 from controller.operations import Workcell
 from controller.cli import WorkcellShell
 
-BASICS = os.path.join(os.path.dirname(__file__), "..", "..", "src", "controller", "cli_basics.txt")
-PORT_NAMES = ("arm_dashboard", "arm_motion", "arm_feedback", "balance", "scanner", "heater", "admin")
+BASICS = os.path.join(
+    os.path.dirname(__file__), "..", "..", "src", "controller", "cli_basics.txt"
+)
+PORT_NAMES = (
+    "arm_dashboard",
+    "arm_motion",
+    "arm_feedback",
+    "balance",
+    "scanner",
+    "heater",
+    "admin",
+)
 
 
 def _start_sim():
@@ -25,7 +35,9 @@ def _start_sim():
         ports.update(await sim.start(ports={k: 0 for k in PORT_NAMES}))
         ready.set()
 
-    threading.Thread(target=lambda: (loop.create_task(boot()), loop.run_forever()), daemon=True).start()
+    threading.Thread(
+        target=lambda: (loop.create_task(boot()), loop.run_forever()), daemon=True
+    ).start()
     ready.wait(5)
     return sim, loop, ports
 
@@ -49,6 +61,7 @@ def _stop_sim(sim, loop):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
     asyncio.run_coroutine_threadsafe(shutdown(), loop).result(5)
     loop.call_soon_threadsafe(loop.stop)
 
@@ -63,7 +76,9 @@ def test_basics_script_runs_device_by_device():
         replies = {text: reply for _dev, text, reply in wire}
         assert replies["TRIG"] == "ERR,NO_VIAL" and replies["SET,60"] == "ERR,NO_VIAL"
         assert "holding a vial" in said and said[-1] == "arm disabled"
-        assert (0, 0) in sim.world.racks[3].wells and sim.world.held is None     # vial went back to A1
+        assert (0, 0) in sim.world.racks[
+            3
+        ].wells and sim.world.held is None  # vial went back to A1
     finally:
         _close(shell)
         _stop_sim(sim, loop)
@@ -75,7 +90,15 @@ def test_scan_one_vial_by_hand():
     shell = _shell(ports)
     try:
         shell.say = said.append
-        for line in ("enable", "pick 3 A1", "move scanner", "place scanner", "scan", "pick scanner", "place 3 A1"):
+        for line in (
+            "enable",
+            "pick 3 A1",
+            "move scanner",
+            "place scanner",
+            "scan",
+            "pick scanner",
+            "place 3 A1",
+        ):
             shell.onecmd(line)
         assert "code: RACK003-A1" in said and sim.world.held is None
     finally:
@@ -90,7 +113,7 @@ def test_errors_are_reported_not_raised():
     try:
         shell.say = said.append
         shell.onecmd("enable")
-        shell.onecmd("pick 9 A1")                     # empty rack: reported, shell keeps going
+        shell.onecmd("pick 9 A1")  # empty rack: reported, shell keeps going
         shell.onecmd("raw arm GetPose()")
         assert sim.world.held is None and said[-1] == "arm enabled"
     finally:
@@ -104,18 +127,30 @@ def test_heat_temp_and_heater_off():
     shell = _shell(ports)
     try:
         shell.say = said.append
-        for line in ("enable", "heat 60", "pick 3 A1", "place heater", "heat 120", "heat 60", "temp"):
+        for line in (
+            "enable",
+            "heat 60",
+            "pick 3 A1",
+            "place heater",
+            "heat 120",
+            "heat 60",
+            "temp",
+        ):
             shell.onecmd(line)
         assert said[-2].startswith("heating to 60 C, now ") and "HEATING" in said[-1]
-        shell.loop.run_until_complete(asyncio.sleep(0.05))        # ~250 simulated seconds at 5000x
+        shell.loop.run_until_complete(
+            asyncio.sleep(0.05)
+        )  # ~250 simulated seconds at 5000x
         shell.onecmd("temp")
         assert said[-1] == "heater 60.0 C, target 60 C, STABLE"
         shell.onecmd("heater off")
         shell.onecmd("temp")
         assert said[-2] == "heater off" and said[-1].endswith("off, OFF")
-        shell.onecmd("heater on")                                  # usage error: reported, not raised
+        shell.onecmd("heater on")  # usage error: reported, not raised
         assert said[-1].endswith("off, OFF")
-        assert sim.heater.target is None and sim.world.in_heater.peak_c >= 59.5   # set down in the well
+        assert (
+            sim.heater.target is None and sim.world.in_heater.peak_c >= 59.5
+        )  # set down in the well
     finally:
         _close(shell)
         _stop_sim(sim, loop)

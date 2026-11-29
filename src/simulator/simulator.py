@@ -12,8 +12,13 @@ from .servers import ArmProtocol, serve_admin, serve_arm, serve_feedback, serve_
 from .world import World
 
 DEFAULT_PORTS = {
-    "arm_dashboard": 29999, "arm_motion": 30003, "arm_feedback": 30004,
-    "balance": 5001, "scanner": 5002, "heater": 5003, "admin": 9000,
+    "arm_dashboard": 29999,
+    "arm_motion": 30003,
+    "arm_feedback": 30004,
+    "balance": 5001,
+    "scanner": 5002,
+    "heater": 5003,
+    "admin": 9000,
 }
 
 # Demo setup: a full rack in bay 3 (outer column, clearly visible from the front), an empty one in bay 8
@@ -30,8 +35,13 @@ def load_demo_racks(world) -> None:
 
 
 class Simulator:
-    def __init__(self, layout: Layout | None = None, timing: Timing | None = None, seed: int = 1,
-                 heater: HeaterSpec | None = None):
+    def __init__(
+        self,
+        layout: Layout | None = None,
+        timing: Timing | None = None,
+        seed: int = 1,
+        heater: HeaterSpec | None = None,
+    ):
         self.layout = layout or Layout()
         self.timing = timing or Timing()
         self.heater_spec = heater or HeaterSpec()
@@ -39,9 +49,15 @@ class Simulator:
         self.faults = Faults()
         self.world = World(self.layout, self.clock, seed)
         self.arm = Arm(self.world, self.clock, self.layout, self.timing, self.faults)
-        self.balance = Balance(self.world, self.clock, self.timing, self.faults, seed + 1)
-        self.scanner = Scanner(self.world, self.clock, self.timing, self.faults, self.arm)
-        self.heater = Heater(self.world, self.clock, self.heater_spec, self.faults, self.arm)
+        self.balance = Balance(
+            self.world, self.clock, self.timing, self.faults, seed + 1
+        )
+        self.scanner = Scanner(
+            self.world, self.clock, self.timing, self.faults, self.arm
+        )
+        self.heater = Heater(
+            self.world, self.clock, self.heater_spec, self.faults, self.arm
+        )
         self._servers: list = []
         self.ports: dict = {}
 
@@ -81,7 +97,12 @@ class Simulator:
             "error_id": self.arm.error_id,
             "error": self.arm.error_msg,
             "pose": [round(v, 3) for v in self.arm.pose],
-            "joints": [round(j[0], 3), round(j[1], 3), round(self.arm.pose[2], 3), round(self.arm.pose[3], 3)],
+            "joints": [
+                round(j[0], 3),
+                round(j[1], 3),
+                round(self.arm.pose[2], 3),
+                round(self.arm.pose[3], 3),
+            ],
             "gripper_closed": self.arm.gripper_closed,
             "holding": self.world.held is not None,
             "queue": self.arm.queue_len,
@@ -122,9 +143,13 @@ class Simulator:
         if cmd == "state":
             return {"ok": True, "state": self.state()}
         if cmd == "load_rack":
-            self.world.load_rack(int(req["slot"]), str(req["barcode"]),
-                                 fill=req.get("fill", 1.0), content_g=req.get("content_g"),
-                                 cap=str(req.get("cap", "blue")))
+            self.world.load_rack(
+                int(req["slot"]),
+                str(req["barcode"]),
+                fill=req.get("fill", 1.0),
+                content_g=req.get("content_g"),
+                cap=str(req.get("cap", "blue")),
+            )
             return {"ok": True}
         if cmd == "remove_rack":
             self.world.remove_rack(int(req["slot"]))
@@ -142,23 +167,40 @@ class Simulator:
             return {"ok": True, "faults": KNOWN_FAULTS}
         if cmd == "rack_map":
             from .world import well_name
+
             rack = self.world.racks[int(req["slot"])]
-            return {"ok": True, "present": rack.present, "barcode": rack.barcode,
-                    "occupied": sorted(well_name(r, c) for (r, c) in rack.wells)}
+            return {
+                "ok": True,
+                "present": rack.present,
+                "barcode": rack.barcode,
+                "occupied": sorted(well_name(r, c) for (r, c) in rack.wells),
+            }
         if cmd == "vial":
             from .world import well_name
+
             wanted = str(req["well"]).upper()
             rack = self.world.racks[int(req["slot"])]
             for (r, c), v in rack.wells.items():
                 if well_name(r, c) == wanted:
-                    return {"ok": True, "vial": {"barcode": v.barcode, "gross_g": v.gross_g, "peak_c": v.peak_c}}
+                    return {
+                        "ok": True,
+                        "vial": {
+                            "barcode": v.barcode,
+                            "gross_g": v.gross_g,
+                            "peak_c": v.peak_c,
+                        },
+                    }
             return {"ok": False, "error": "no vial in that well"}
         if cmd == "events":
-            return {"ok": True, "events": self.world.events[int(req.get("since", 0)):]}
+            return {"ok": True, "events": self.world.events[int(req.get("since", 0)) :]}
         return {"ok": False, "error": f"unknown admin command {cmd!r}"}
 
 
 async def run_forever(sim: Simulator, host: str, ports: dict | None = None) -> None:
     ports = await sim.start(host, ports)
-    print("simulator listening:", ", ".join(f"{k}={v}" for k, v in ports.items()), flush=True)
+    print(
+        "simulator listening:",
+        ", ".join(f"{k}={v}" for k, v in ports.items()),
+        flush=True,
+    )
     await asyncio.Event().wait()
