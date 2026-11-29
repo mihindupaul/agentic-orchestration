@@ -42,7 +42,8 @@ until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well ->
 - `make ctl` runs the controller service (`CTL_PORT`, default 8700); `make agent-ui` opens the agent's window;
   `make cli` is the device shell (not while `make ctl` runs: one owner of the hardware).
 - The agent needs `ANTHROPIC_API_KEY` in `.env` (copy `.env.example`; git ignores `.env`).
-- No linter or formatter is configured.
+- After changing Python code, run `ruff format` with its default settings on the files you changed, not the
+  whole tree (`ruff format <files>`). No linter is configured.
 
 ## Testing pattern
 Tests run the real stack in-process, no mocks: `Simulator(timing=Timing(time_scale=5000)).start(ports=FREE)`
