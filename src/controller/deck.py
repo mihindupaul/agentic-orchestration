@@ -28,7 +28,9 @@ def parse_well(name: str, rows: int = 8, cols: int = 12) -> tuple:
         raise ValueError(f"bad well name {name!r}, expected e.g. A1")
     row, col = ROW_LETTERS.index(m.group(1)), int(m.group(2)) - 1
     if not (0 <= row < rows and 0 <= col < cols):
-        raise ValueError(f"well {name!r} is outside a {rows} x {cols} rack (A1..{well_name(rows - 1, cols - 1)})")
+        raise ValueError(
+            f"well {name!r} is outside a {rows} x {cols} rack (A1..{well_name(rows - 1, cols - 1)})"
+        )
     return row, col
 
 
@@ -36,11 +38,11 @@ def parse_well(name: str, rows: int = 8, cols: int = 12) -> tuple:
 class Target:
     """A resolved place on the deck: a name for people, coordinates for the arm."""
 
-    name: str              # "bay 3 A1", "scanner", "home", "point"
-    kind: str              # "well", "station", "home" or "point"
+    name: str  # "bay 3 A1", "scanner", "home", "point"
+    kind: str  # "well", "station", "home" or "point"
     xy: tuple
-    work_z: float          # height to go down to here
-    docks: bool = False    # True for wells where the vial stays in the gripper while the device works
+    work_z: float  # height to go down to here
+    docks: bool = False  # True for wells where the vial stays in the gripper while the device works
 
 
 @dataclass(frozen=True)
@@ -49,30 +51,48 @@ class Bay:
     rows: int
     cols: int
     pitch: float
-    col_dir: tuple         # unit vector from column 1 toward column 12
-    row_dir: tuple         # unit vector from row A toward row H
+    col_dir: tuple  # unit vector from column 1 toward column 12
+    row_dir: tuple  # unit vector from row A toward row H
 
     def well_xy(self, row: int, col: int) -> tuple:
         along = (col - (self.cols - 1) / 2) * self.pitch
         across = (row - (self.rows - 1) / 2) * self.pitch
-        return (round(self.centre[0] + along * self.col_dir[0] + across * self.row_dir[0], 3),
-                round(self.centre[1] + along * self.col_dir[1] + across * self.row_dir[1], 3))
+        return (
+            round(
+                self.centre[0] + along * self.col_dir[0] + across * self.row_dir[0], 3
+            ),
+            round(
+                self.centre[1] + along * self.col_dir[1] + across * self.row_dir[1], 3
+            ),
+        )
 
 
 class Deck:
     def __init__(self, data: dict):
         h = data["heights"]
         self.name = data.get("name", "deck")
-        self.safe_z, self.grip_z, self.dock_z = float(h["safe_z"]), float(h["grip_z"]), float(h["dock_z"])
+        self.safe_z, self.grip_z, self.dock_z = (
+            float(h["safe_z"]),
+            float(h["grip_z"]),
+            float(h["dock_z"]),
+        )
         self.home = tuple(float(v) for v in data["home"])
         types = data["rack_types"]
         self.bays = {}
         for key, b in data["bays"].items():
             t = types[b["rack_type"]]
-            self.bays[int(key)] = Bay(tuple(b["centre"]), int(t["rows"]), int(t["cols"]), float(t["pitch"]),
-                                      tuple(b["col_dir"]), tuple(b["row_dir"]))
+            self.bays[int(key)] = Bay(
+                tuple(b["centre"]),
+                int(t["rows"]),
+                int(t["cols"]),
+                float(t["pitch"]),
+                tuple(b["col_dir"]),
+                tuple(b["row_dir"]),
+            )
         self.stations = {name: tuple(s["xy"]) for name, s in data["stations"].items()}
-        self.docking = {name for name, s in data["stations"].items() if s.get("use") == "dock"}
+        self.docking = {
+            name for name, s in data["stations"].items() if s.get("use") == "dock"
+        }
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Deck":
@@ -82,7 +102,9 @@ class Deck:
     # ----------------------------------------------------------- addressing
     def bay(self, number: int) -> Bay:
         if number not in self.bays:
-            raise ValueError(f"no bay {number} on this deck (bays {min(self.bays)}-{max(self.bays)})")
+            raise ValueError(
+                f"no bay {number} on this deck (bays {min(self.bays)}-{max(self.bays)})"
+            )
         return self.bays[number]
 
     def well_xy(self, bay: int, well: str) -> tuple:
@@ -107,7 +129,13 @@ class Deck:
         if name not in self.stations:
             raise ValueError(f"no station {name!r} (have {', '.join(self.stations)})")
         docks = name in self.docking
-        return Target(name, "station", self.stations[name], self.dock_z if docks else self.grip_z, docks)
+        return Target(
+            name,
+            "station",
+            self.stations[name],
+            self.dock_z if docks else self.grip_z,
+            docks,
+        )
 
     def resolve(self, words) -> Target:
         """Turn what a person types into a target: 'scanner' | 'home' | '3 A1' | 'bay 3 A1' | 'x y'."""
@@ -124,5 +152,7 @@ class Deck:
         if len(words) >= 2 and first.isdigit() and words[1][:1].isalpha():
             return self.well(int(first), words[1])
         if len(words) >= 2:
-            return Target("point", "point", (float(words[0]), float(words[1])), self.grip_z)
+            return Target(
+                "point", "point", (float(words[0]), float(words[1])), self.grip_z
+            )
         raise ValueError(f"unknown place {' '.join(words)!r}")

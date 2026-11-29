@@ -45,5 +45,18 @@ class InvalidRequest(ControllerError):
     """The request is malformed or refers to things that do not exist (no such bay, well or operation)."""
 
 
-ERRORS_BY_NAME = {c.__name__: c for c in (ControllerError, DeviceError, DeviceTimeout, ArmFault, ControllerBusy,
-                                          ControllerFault, InvalidRequest, OperationError, GripperEmpty, VialLost)}
+ERRORS_BY_NAME = {
+    c.__name__: c
+    for c in (
+        ControllerError,
+        DeviceError,
+        DeviceTimeout,
+        ArmFault,
+        ControllerBusy,
+        ControllerFault,
+        InvalidRequest,
+        OperationError,
+        GripperEmpty,
+        VialLost,
+    )
+}

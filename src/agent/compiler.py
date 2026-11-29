@@ -47,14 +47,26 @@ from orca.workflow_models.thread_context import ThreadContext
 from orca.workflow_models.workflow_context import WorkflowContext
 from orca.workflow_models.workflow_templates import WorkflowTemplate
 
-from .scheduler.cell import VIAL_TYPE, Balance, CellArm, CodeReader, Heater, layout, well_position
+from .scheduler.cell import (
+    VIAL_TYPE,
+    Balance,
+    CellArm,
+    CodeReader,
+    Heater,
+    layout,
+    well_position,
+)
 from .scheduler.core import ControllerConfig
 from controller.deck import Deck
 
 from .spec import Heat, Process, Scan, Weigh, WorkflowSpec, decide, decide_route
 from .validator import Report, cycles
 
-INSTRUMENT = {Scan: "code_reader", Weigh: "balance", Heat: "heater"}      # step -> the Orca device it runs at
+INSTRUMENT = {
+    Scan: "code_reader",
+    Weigh: "balance",
+    Heat: "heater",
+}  # step -> the Orca device it runs at
 
 
 @dataclass
@@ -63,7 +75,7 @@ class CompiledPlan:
     topology: Topology
     workflow: WorkflowTemplate
     config: ControllerConfig
-    results: dict = field(default_factory=dict)       # vial name -> what its actions found
+    results: dict = field(default_factory=dict)  # vial name -> what its actions found
 
 
 def vial_name(bay: int, well: str) -> str:
@@ -71,7 +83,9 @@ def vial_name(bay: int, well: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------- topology
-def build_topology(spec: WorkflowSpec, config: ControllerConfig | None = None, deck: Deck | None = None) -> Topology:
+def build_topology(
+    spec: WorkflowSpec, config: ControllerConfig | None = None, deck: Deck | None = None
+) -> Topology:
     """The cell as Orca sees it, with rack positions only for the wells the plan uses: each source well, its
     destination well and the transit wells.
     (Orca builds a route between every pair of positions, so fewer positions build much faster.)"""
@@ -79,44 +93,83 @@ def build_topology(spec: WorkflowSpec, config: ControllerConfig | None = None, d
     used = {(t.bay, t.well) for t in spec.transit}
     for p in spec.processes:
         for well, _ in p.pairs():
-            used |= {(p.source.bay, well)} | {p.target(well, dst) for dst in p.candidates()}
+            used |= {(p.source.bay, well)} | {
+                p.target(well, dst) for dst in p.candidates()
+            }
     bays = sorted({bay for bay, _ in used})
     pads, teachpoints = layout(deck or Deck.load(), bays=bays, wells=used)
     return Topology(
-        locations={**pads, "code_reader": CodeReader("code_reader", config), "balance": Balance("balance", config),
-                   "heater": Heater("heater", config)},
+        locations={
+            **pads,
+            "code_reader": CodeReader("code_reader", config),
+            "balance": Balance("balance", config),
+            "heater": Heater("heater", config),
+        },
         transporters=[CellArm("arm", config, teachpoints)],
     )
 
 
 # ------------------------------------------------------------------------------------------- workflow
-def compile_workflow(spec: WorkflowSpec, topology: Topology, results: dict,
-                     report: Report | None = None) -> WorkflowTemplate:
+def compile_workflow(
+    spec: WorkflowSpec, topology: Topology, results: dict, report: Report | None = None
+) -> WorkflowTemplate:
     """One Orca workflow for the whole spec: one thread per vial, for every process. `report` (the validator's)
     limits the threads to wells that hold a vial and says which vials go via a transit well; without it, every
     well of the source gets a thread and the transit wells are given to the cycles in order."""
     moves = {p.id: report.moves[p.id] if report else p.pairs() for p in spec.processes}
-    by_place = {(p.source.bay, well): p for p in spec.processes for well, _ in moves[p.id]}
-    goes_to = {(p.source.bay, well): (p.destination.bay, target) for p in spec.processes for well, target in moves[p.id]}
-    routes = report.routes if report else {loop[0]: (t.bay, t.well) for loop, t in zip(cycles(goes_to), spec.transit)}
+    by_place = {
+        (p.source.bay, well): p for p in spec.processes for well, _ in moves[p.id]
+    }
+    goes_to = {
+        (p.source.bay, well): (p.destination.bay, target)
+        for p in spec.processes
+        for well, target in moves[p.id]
+    }
+    routes = (
+        report.routes
+        if report
+        else {
+            loop[0]: (t.bay, t.well) for loop, t in zip(cycles(goes_to), spec.transit)
+        }
+    )
 
     def wait_for_leaving(source: tuple, process: Process) -> str | None:
         """The event this vial waits for before its first step: the vial now in its destination well has left."""
         target = goes_to[source]
-        occupant = by_place.get(target)                # the process of the vial standing there now, if it moves
-        if not occupant or target == source or not process.steps or not occupant.steps or target in routes:
-            return None    # nobody there to wait for, it is this vial, neither can block the other at an
-                           # instrument, or the vial there leaves by parking (waiting for it could loop)
+        occupant = by_place.get(
+            target
+        )  # the process of the vial standing there now, if it moves
+        if (
+            not occupant
+            or target == source
+            or not process.steps
+            or not occupant.steps
+            or target in routes
+        ):
+            return None  # nobody there to wait for, it is this vial, neither can block the other at an
+            # instrument, or the vial there leaves by parking (waiting for it could loop)
         return f"{vial_name(*target)}/left"
 
-    devices = {"code_reader": topology.device("code_reader", CodeReader),
-               "balance": topology.device("balance", Balance),
-               "heater": topology.device("heater", Heater)}
+    devices = {
+        "code_reader": topology.device("code_reader", CodeReader),
+        "balance": topology.device("balance", Balance),
+        "heater": topology.device("heater", Heater),
+    }
     coolest = min(heat_targets(spec), default=None)
-    threads = [vial_thread(process, well, target, devices, results, coolest,
-                           via=routes.get((process.source.bay, well)),
-                           wait_for=wait_for_leaving((process.source.bay, well), process))
-               for process in spec.processes for well, target in moves[process.id]]
+    threads = [
+        vial_thread(
+            process,
+            well,
+            target,
+            devices,
+            results,
+            coolest,
+            via=routes.get((process.source.bay, well)),
+            wait_for=wait_for_leaving((process.source.bay, well), process),
+        )
+        for process in spec.processes
+        for well, target in moves[process.id]
+    ]
 
     def workflow(wf: WorkflowContext):
         for thread in threads:
@@ -127,12 +180,28 @@ def compile_workflow(spec: WorkflowSpec, topology: Topology, results: dict,
 
 def heat_targets(spec: WorkflowSpec) -> set:
     """Every temperature the plan can heat to: the heat steps' own and the ones their rules change to."""
-    return {t for p in spec.processes for s in p.steps if isinstance(s, Heat)
-            for t in [s.celsius, *(r.then.celsius for r in s.rules if r.then != "skip" and r.then.celsius)]}
+    return {
+        t
+        for p in spec.processes
+        for s in p.steps
+        if isinstance(s, Heat)
+        for t in [
+            s.celsius,
+            *(r.then.celsius for r in s.rules if r.then != "skip" and r.then.celsius),
+        ]
+    }
 
 
-def vial_thread(process: Process, well: str, target: str, devices: dict, results: dict, coolest: float | None,
-                via: tuple | None = None, wait_for: str | None = None):
+def vial_thread(
+    process: Process,
+    well: str,
+    target: str,
+    devices: dict,
+    results: dict,
+    coolest: float | None,
+    via: tuple | None = None,
+    wait_for: str | None = None,
+):
     """The thread of one vial: source well -> (the transit well `via`) -> each step's instrument -> its
     destination well `target`. With `wait_for`, the first step waits for that event (the vial in the
     destination well has left it).
@@ -143,69 +212,121 @@ def vial_thread(process: Process, well: str, target: str, devices: dict, results
     vial to that instrument, and a changed step runs with its own values."""
     name = vial_name(process.source.bay, well)
     vial = PlateTemplate(name, labware_type=VIAL_TYPE)
-    record = results.setdefault(name, {"process": process.id, "well": well, "status": "waiting",
-                                       "to": f"bay {process.destination.bay} {target}"})
+    record = results.setdefault(
+        name,
+        {
+            "process": process.id,
+            "well": well,
+            "status": "waiting",
+            "to": f"bay {process.destination.bay} {target}",
+        },
+    )
     if via:
         record["via"] = f"bay {via[0]} {via[1]}"
     if process.routes:
         record["to"] = "decided after the steps"
-    ends = list(dict.fromkeys(well_position(*process.target(well, dst)) for dst in process.candidates()))
-    numbers = itertools.count()                        # Orca needs a unique name for every action and method
+    ends = list(
+        dict.fromkeys(
+            well_position(*process.target(well, dst)) for dst in process.candidates()
+        )
+    )
+    numbers = itertools.count()  # Orca needs a unique name for every action and method
 
     def method_for(i: int, step) -> object:
         variant = f"{name}_{i}_{step.op}_{next(numbers)}"
         action = orca.action(device=devices[INSTRUMENT[type(step)]], inputs=[vial])(
-            _named(step_action(step, record, f"{name}/{i}", coolest, left_event=f"{name}/left" if i == 0 else None),
-                   variant))
+            _named(
+                step_action(
+                    step,
+                    record,
+                    f"{name}/{i}",
+                    coolest,
+                    left_event=f"{name}/left" if i == 0 else None,
+                ),
+                variant,
+            )
+        )
 
         async def method(ctx: MethodContext):
             yield action
+
         return orca.method(_named(method, f"{variant}_m"))
 
     # (rule or None for "as written") -> method, for every step
-    methods = [{None: method_for(i, step),
-                **{id(r): method_for(i, step.model_copy(update=r.then.model_dump(exclude_none=True)))
-                   for r in step.rules if r.then != "skip"}}
-               for i, step in enumerate(process.steps)]
+    methods = [
+        {
+            None: method_for(i, step),
+            **{
+                id(r): method_for(
+                    i, step.model_copy(update=r.then.model_dump(exclude_none=True))
+                )
+                for r in step.rules
+                if r.then != "skip"
+            },
+        }
+        for i, step in enumerate(process.steps)
+    ]
 
     async def thread(ctx: ThreadContext):
-        if via:                                        # a cycle: wait in the transit well, so the source is free
+        if via:  # a cycle: wait in the transit well, so the source is free
             yield orca.park(well_position(*via))
-        if wait_for:                                   # the vial in our destination has to leave it first
+        if wait_for:  # the vial in our destination has to leave it first
             await ctx.wait_for(wait_for)
-        last_run = None                                # index of the last step this vial went through
+        last_run = None  # index of the last step this vial went through
         for i, step in enumerate(process.steps):
             rule = None
             if step.rules:
-                if last_run is not None:               # wait until the earlier steps have measured the vial
+                if (
+                    last_run is not None
+                ):  # wait until the earlier steps have measured the vial
                     await ctx.wait_for(f"{name}/{last_run}")
                 todo, rule = decide(step, record)
                 if rule is not None:
-                    record.setdefault("rules", []).append(f"{step.op}: {rule.when.describe()} -> "
-                                                          f"{_outcome(rule)}")
+                    record.setdefault("rules", []).append(
+                        f"{step.op}: {rule.when.describe()} -> {_outcome(rule)}"
+                    )
                 if todo is None:
-                    continue                           # skipped: the vial does not go to this instrument
+                    continue  # skipped: the vial does not go to this instrument
             last_run = i
             yield methods[i][None if rule is None else id(rule)]
-        if process.routes:                             # where the vial goes, from what its steps measured
+        if process.routes:  # where the vial goes, from what its steps measured
             await ctx.wait_for(f"{name}/{last_run}")
             destination, route = decide_route(process, record)
             bay, to = process.target(well, destination)
             record["to"] = f"bay {bay} {to}"
             if route is not None:
-                record.setdefault("rules", []).append(f"route: {route.when.describe()} -> {destination.describe()}")
-            yield orca.park(well_position(bay, to))    # the thread ends here: one of its end candidates
+                record.setdefault("rules", []).append(
+                    f"route: {route.when.describe()} -> {destination.describe()}"
+                )
+            yield orca.park(
+                well_position(bay, to)
+            )  # the thread ends here: one of its end candidates
 
     end = ends if process.routes else well_position(process.destination.bay, target)
-    return orca.thread(labware=vial, start=(well_position(process.source.bay, well), MANUAL_PLACE),
-                       end=(end, LEAVE_IN_PLACE))(_named(thread, name))
+    return orca.thread(
+        labware=vial,
+        start=(well_position(process.source.bay, well), MANUAL_PLACE),
+        end=(end, LEAVE_IN_PLACE),
+    )(_named(thread, name))
 
 
 def _outcome(rule) -> str:
-    return "skip" if rule.then == "skip" else ", ".join(f"{k} {v}" for k, v in rule.then.model_dump(exclude_none=True).items())
+    return (
+        "skip"
+        if rule.then == "skip"
+        else ", ".join(
+            f"{k} {v}" for k, v in rule.then.model_dump(exclude_none=True).items()
+        )
+    )
 
 
-def step_action(step, record: dict, done_event: str, coolest: float | None, left_event: str | None = None):
+def step_action(
+    step,
+    record: dict,
+    done_event: str,
+    coolest: float | None,
+    left_event: str | None = None,
+):
     """The body of one action: what the instrument does with the vial standing in it. It records what it found
     and then emits `done_event`, which a thread waits for before deciding a later step's rules. (Orca reads a
     method one step ahead, so a thread must wait for that event rather than trust the order of its yields:
@@ -220,6 +341,7 @@ def step_action(step, record: dict, done_event: str, coolest: float | None, left
             record["status"] = "running"
         await body(ctx.device(), step, record, coolest)
         await ctx.emit(done_event)
+
     return action
 
 
@@ -230,7 +352,9 @@ async def _scan(reader, step: Scan, record: dict, coolest) -> None:
         code = (await reader.scan())["code"]
     record.update(code=code, read=code is not None, scan_attempts=attempts)
     if code is None:
-        record["status"] = "no_read"                 # recorded, and the vial still goes on to its destination
+        record["status"] = (
+            "no_read"  # recorded, and the vial still goes on to its destination
+        )
 
 
 async def _weigh(balance, step: Weigh, record: dict, coolest) -> None:
@@ -265,13 +389,23 @@ async def _until(heater, ready, hold_s: float = 0.0) -> None:
 
 
 # ------------------------------------------------------------------------------------------- the whole plan
-def compile_spec(spec: WorkflowSpec, config: ControllerConfig | None = None, report: Report | None = None) -> CompiledPlan:
+def compile_spec(
+    spec: WorkflowSpec,
+    config: ControllerConfig | None = None,
+    report: Report | None = None,
+) -> CompiledPlan:
     """Topology and workflow for `spec`, with the validator's `report` on it. Building them is cheap; `build()`
     is the slow part."""
     config = config or ControllerConfig.from_env()
     topology = build_topology(spec, config)
     results: dict = {}
-    return CompiledPlan(spec, topology, compile_workflow(spec, topology, results, report), config, results)
+    return CompiledPlan(
+        spec,
+        topology,
+        compile_workflow(spec, topology, results, report),
+        config,
+        results,
+    )
 
 
 def finish(plan: CompiledPlan) -> dict:
@@ -298,7 +432,9 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
         await run_workflow(built, plan.spec.name, on_submitted=on_submitted)
     finally:
         say("finished")
-        if heat_targets(plan.spec):                  # the heater is left at the last target: switch it off
+        if heat_targets(
+            plan.spec
+        ):  # the heater is left at the last target: switch it off
             core = CellCore(plan.config)
             try:
                 await core.execute("heater_off")
@@ -309,8 +445,13 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
 
 async def build(plan: CompiledPlan) -> SystemBuild:
     """The runnable Orca system for a compiled plan (this is where Orca computes the arm's routes)."""
-    return await build_system(plan.spec.name, plan.topology, InMemoryRuntimeStoreFactory(), workflow=plan.workflow,
-                              description=plan.spec.summary)
+    return await build_system(
+        plan.spec.name,
+        plan.topology,
+        InMemoryRuntimeStoreFactory(),
+        workflow=plan.workflow,
+        description=plan.spec.summary,
+    )
 
 
 def _named(func, name: str):

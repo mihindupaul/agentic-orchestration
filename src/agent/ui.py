@@ -33,11 +33,32 @@ import time
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout,
-                               QFormLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
-                               QTableWidget, QTableWidgetItem,
-                               QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QFormLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextBrowser,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .env import load_env
 from .examples import all_examples
@@ -47,16 +68,21 @@ from .spec import Heat, WorkflowSpec
 from .validator import Report, validate
 
 COLUMNS = ["Vial", "Process", "Status", "Code", "Grams", "°C", "Rules"]
-APP_NAME = "Agentic lab automation"               # the title bar: the project's name, as in the README
-DESCRIBE, RUN = range(2)                           # the steps, in order
+APP_NAME = (
+    "Agentic lab automation"  # the title bar: the project's name, as in the README
+)
+DESCRIBE, RUN = range(2)  # the steps, in order
 STEP_NAMES = ["Describe", "Run"]
-FIRST_MESSAGE_HINT = ("Message Claude, e.g. Scan and weigh row C of bay 3, then put the vials in the same wells of "
-                      "bay 8.  (Shift+Enter: new line)")
+FIRST_MESSAGE_HINT = (
+    "Message Claude, e.g. Scan and weigh row C of bay 3, then put the vials in the same wells of "
+    "bay 8.  (Shift+Enter: new line)"
+)
 
 
 # ------------------------------------------------------------------------------------------- workers
 class PlanWorker(QThread):
     """Runs the planner (a blocking API conversation) off the window's thread."""
+
     tool_call = Signal(str)
     planned = Signal(object)
     failed = Signal(str)
@@ -70,19 +96,26 @@ class PlanWorker(QThread):
             for block in message.content:
                 if block.type == "tool_use":
                     self.tool_call.emit(f"{block.name}({json.dumps(block.input)[:90]})")
+
         try:
-            self.planned.emit(plan_workflow(self.request, self.inventory, history=self.history,
-                                             on_message=show))
+            self.planned.emit(
+                plan_workflow(
+                    self.request, self.inventory, history=self.history, on_message=show
+                )
+            )
         except PlanningError as exc:
             self.failed.emit(str(exc))
-        except Exception as exc:                       # network, credentials, controller not reachable ...
-            self.failed.emit(f"{type(exc).__name__}: {exc}. Did you set ANTHROPIC_API_KEY in .env ?")
+        except Exception as exc:  # network, credentials, controller not reachable ...
+            self.failed.emit(
+                f"{type(exc).__name__}: {exc}. Did you set ANTHROPIC_API_KEY in .env ?"
+            )
 
 
 class RunWorker(QThread):
     """Compiles the plan and runs it through Orca, in an asyncio event loop of its own."""
-    state = Signal(str)                                # building / running / finished
-    ended = Signal(str, str)                           # outcome (completed / stopped / failed), detail
+
+    state = Signal(str)  # building / running / finished
+    ended = Signal(str, str)  # outcome (completed / stopped / failed), detail
 
     def __init__(self, spec: WorkflowSpec, report: Report, host: str, port: int):
         super().__init__()
@@ -98,8 +131,14 @@ class RunWorker(QThread):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         try:
-            self.plan = compile_spec(self.spec, ControllerConfig(ctl_host=self.host, ctl_port=self.port), self.report)
-            self.task = self.loop.create_task(run(self.plan, on_state=self.state.emit, on_submitted=self._submitted))
+            self.plan = compile_spec(
+                self.spec,
+                ControllerConfig(ctl_host=self.host, ctl_port=self.port),
+                self.report,
+            )
+            self.task = self.loop.create_task(
+                run(self.plan, on_state=self.state.emit, on_submitted=self._submitted)
+            )
             self.loop.run_until_complete(self.task)
             self.ended.emit("completed", "")
         except asyncio.CancelledError:
@@ -116,7 +155,10 @@ class RunWorker(QThread):
         """Vials that reached their destination: Orca reports their threads as completed."""
         if self.runner_ready():
             try:
-                return sum(t.status == "COMPLETED" for t in self.runtime.threads.list(self.execution_id))
+                return sum(
+                    t.status == "COMPLETED"
+                    for t in self.runtime.threads.list(self.execution_id)
+                )
             except Exception:
                 pass
         return 0
@@ -146,11 +188,13 @@ class RunWorker(QThread):
         async def stop_run():
             await self.runtime.stop_execution(self.execution_id)
             await self.runtime.stop_execution(self.execution_id, confirm=True)
+
         asyncio.run_coroutine_threadsafe(stop_run(), self.loop)
 
 
 class ClickableLabel(QLabel):
     """A label that acts on a click (the gear: a symbol, not a button with a frame), with a hand cursor."""
+
     clicked = Signal()
 
     def __init__(self, text: str = "", **kwargs):
@@ -158,7 +202,9 @@ class ClickableLabel(QLabel):
         self.setCursor(Qt.PointingHandCursor)
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+        if event.button() == Qt.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
@@ -180,7 +226,11 @@ class StepBar(QWidget):
                 arrow = QLabel("›")
                 arrow.setStyleSheet("color: gray; font-size: 16pt")
                 layout.addWidget(arrow)
-            button = QPushButton(f"{i + 1}  {name}", flat=True, clicked=lambda _=False, step=i: on_click(step))
+            button = QPushButton(
+                f"{i + 1}  {name}",
+                flat=True,
+                clicked=lambda _=False, step=i: on_click(step),
+            )
             button.setCursor(Qt.PointingHandCursor)
             self.buttons.append(button)
             layout.addWidget(button)
@@ -195,8 +245,10 @@ class StepBar(QWidget):
                 style = "color: #1565c0"
             else:
                 style = "color: #9e9e9e"
-            button.setStyleSheet(f"QPushButton {{ {style}; border-radius: 12px; padding: 4px 14px; "
-                                 f"font-size: 13pt }}")
+            button.setStyleSheet(
+                f"QPushButton {{ {style}; border-radius: 12px; padding: 4px 14px; "
+                f"font-size: 13pt }}"
+            )
 
 
 class SettingsDialog(QDialog):
@@ -206,7 +258,11 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Controller")
         self.host = QLineEdit(os.environ.get("CONTROLLER_HOST", "127.0.0.1"))
-        self.port = QSpinBox(minimum=1, maximum=65535, value=int(os.environ.get("CONTROLLER_PORT", "8700")))
+        self.port = QSpinBox(
+            minimum=1,
+            maximum=65535,
+            value=int(os.environ.get("CONTROLLER_PORT", "8700")),
+        )
         self.demo_deck = QCheckBox("Demo deck (plan only, no controller)")
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -229,25 +285,32 @@ class SettingsDialog(QDialog):
 class ConnectionCheck(QObject):
     """Asks the controller for its status without blocking the window: a Qt socket, signals, a time limit.
     Reports "connected", "fault" (it answers, with a fault latched) or "offline", and a detail for the tooltip."""
+
     result = Signal(str, str)
     TIMEOUT_MS = 1500
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.socket = None
-        self.timer = QTimer(self, singleShot=True, interval=self.TIMEOUT_MS, timeout=self._timed_out)
+        self.timer = QTimer(
+            self, singleShot=True, interval=self.TIMEOUT_MS, timeout=self._timed_out
+        )
 
     def check(self, host: str, port: int) -> None:
         address = f"{host}:{port}"
         if self.socket is not None:
             if address == self.address:
-                return                                 # the last check is still waiting for its answer
-            self._drop()                               # the address changed: its answer no longer matters
+                return  # the last check is still waiting for its answer
+            self._drop()  # the address changed: its answer no longer matters
         self.address = address
         self.socket, self.buffer = QTcpSocket(self), b""
-        self.socket.connected.connect(lambda: self.socket.write(b'{"id": 1, "cmd": "status"}\n'))
+        self.socket.connected.connect(
+            lambda: self.socket.write(b'{"id": 1, "cmd": "status"}\n')
+        )
         self.socket.readyRead.connect(self._read)
-        self.socket.errorOccurred.connect(lambda _: self._done("offline", f"no controller at {self.address}"))
+        self.socket.errorOccurred.connect(
+            lambda _: self._done("offline", f"no controller at {self.address}")
+        )
         self.timer.start()
         self.socket.connectToHost(host, port)
 
@@ -259,10 +322,15 @@ class ConnectionCheck(QObject):
             reply = json.loads(self.buffer.split(b"\n", 1)[0])
             fault = reply["status"]["fault"]
         except (ValueError, KeyError, TypeError):
-            self._done("offline", f"{self.address} answered, but not like the controller")
+            self._done(
+                "offline", f"{self.address} answered, but not like the controller"
+            )
             return
         if fault:
-            self._done("fault", f"controller at {self.address}: fault: {fault} (make sim-reset clears it)")
+            self._done(
+                "fault",
+                f"controller at {self.address}: fault: {fault} (make sim-reset clears it)",
+            )
         else:
             self._done("connected", f"controller at {self.address}")
 
@@ -271,7 +339,7 @@ class ConnectionCheck(QObject):
 
     def _done(self, state: str, detail: str) -> None:
         if self.socket is None:
-            return                                     # already reported (an error after the answer, say)
+            return  # already reported (an error after the answer, say)
         self._drop()
         self.result.emit(state, detail)
 
@@ -279,13 +347,14 @@ class ConnectionCheck(QObject):
         self.timer.stop()
         socket, self.socket = self.socket, None
         for signal in (socket.connected, socket.readyRead, socket.errorOccurred):
-            signal.disconnect()                        # an aborted socket must not report back
+            signal.disconnect()  # an aborted socket must not report back
         socket.abort()
         socket.deleteLater()
 
 
 class Feed(QObject, logging.Handler):
     """Orca's log, filtered to what an operator wants to see, as a Qt signal (safe from any thread)."""
+
     line = Signal(str)
     KEEP = (" picked", " placed", "Action completed", "registered ")
 
@@ -293,7 +362,7 @@ class Feed(QObject, logging.Handler):
         QObject.__init__(self)
         logging.Handler.__init__(self, level=logging.INFO)
 
-    def emit(self, record: logging.LogRecord) -> None:   # logging.Handler.emit
+    def emit(self, record: logging.LogRecord) -> None:  # logging.Handler.emit
         text = record.getMessage()
         if record.levelno >= logging.WARNING or any(k in text for k in self.KEEP):
             self.line.emit(f"{record.levelname[0]} {text}")
@@ -306,10 +375,10 @@ class Window(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(760, 900)
         self.result = self.report = self.planner = self.runner = None
-        self.conversation: list = []                    # the turns so far, to continue with an answer
-        self.activity: list = []                        # what the conversation view shows, in order: (kind, text)
-        self.plans: list = []                           # each confirmed plan of the conversation, in order
-        self.abandoned: list = []                       # planners of conversations left while Claude was working
+        self.conversation: list = []  # the turns so far, to continue with an answer
+        self.activity: list = []  # what the conversation view shows, in order: (kind, text)
+        self.plans: list = []  # each confirmed plan of the conversation, in order
+        self.abandoned: list = []  # planners of conversations left while Claude was working
         self.rows: dict[str, int] = {}
 
         # The window walks through two steps, one page at a time, with a step bar on top:
@@ -321,17 +390,25 @@ class Window(QMainWindow):
         # shows everything that happens while Claude plans, in order: your messages, each tool call as Claude makes
         # it, Claude's replies. Planning is the only time Claude is involved; the Run step's feed is Orca's alone.
         self.reply = QTextBrowser(openLinks=False)
-        self.reply.anchorClicked.connect(self._link)    # "Details" and "Run this" under a confirmed plan
-        self.reply.setPlaceholderText("Describe what you want to do, or pick an example. Claude plans with you here; "
-                                      "a plan ready to run shows here with Run this.")
-        self.message = QPlainTextEdit(placeholderText=FIRST_MESSAGE_HINT)   # cleared once the conversation starts
+        self.reply.anchorClicked.connect(
+            self._link
+        )  # "Details" and "Run this" under a confirmed plan
+        self.reply.setPlaceholderText(
+            "Describe what you want to do, or pick an example. Claude plans with you here; "
+            "a plan ready to run shows here with Run this."
+        )
+        self.message = QPlainTextEdit(
+            placeholderText=FIRST_MESSAGE_HINT
+        )  # cleared once the conversation starts
         self.message.setFixedHeight(self.message.fontMetrics().lineSpacing() * 3 + 16)
-        self.message.installEventFilter(self)           # Enter sends
+        self.message.installEventFilter(self)  # Enter sends
         self.send_button = QPushButton("Send", clicked=self.send)
         self.send_button.setDefault(True)
         self.load_button = QPushButton("pick from this list")
         self.load_button.setMenu(self._examples_menu())
-        self.new_button = QPushButton("New conversation", flat=True, clicked=lambda: self.new_conversation())
+        self.new_button = QPushButton(
+            "New conversation", flat=True, clicked=lambda: self.new_conversation()
+        )
         # one row under the message box: the examples and New conversation on the left, Send on the right
         buttons_row = QHBoxLayout()
         buttons_row.addWidget(QLabel("Type in what you want, or"))
@@ -343,10 +420,12 @@ class Window(QMainWindow):
         self.settings = SettingsDialog(self)
         self.demo_deck = self.settings.demo_deck
         describe_page = self._page(self.reply, self.message, buttons_row)
-        describe_page.layout().setStretch(0, 1)         # extra height goes to the conversation
+        describe_page.layout().setStretch(0, 1)  # extra height goes to the conversation
 
         # step 2: run
-        self.run_button = QPushButton("Run on the cell", enabled=False, clicked=self.run)
+        self.run_button = QPushButton(
+            "Run on the cell", enabled=False, clicked=self.run
+        )
         self.stop_button = QPushButton("Stop", enabled=False, clicked=self.stop)
         # the run clock: elapsed time, vials at their destination, throughput (counted from Orca's start)
         self.clock = QLabel("")
@@ -373,7 +452,7 @@ class Window(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.feed = QPlainTextEdit(readOnly=True, maximumBlockCount=3000)
         self.feed.setFont(QFont("Menlo", 11))
-        run_page = self._page(buttons, self.table, self.feed)     # no frame, like Describe
+        run_page = self._page(buttons, self.table, self.feed)  # no frame, like Describe
         run_page.layout().setStretch(1, 1)
 
         self.pages = QStackedWidget()
@@ -383,7 +462,9 @@ class Window(QMainWindow):
 
         # on top: the step bar on the left; top right: whether the controller answers, and the gear for its settings
         self.connection = QLabel()
-        self.gear = ClickableLabel("⚙", toolTip="Controller and demo deck")   # just the symbol, no button frame
+        self.gear = ClickableLabel(
+            "⚙", toolTip="Controller and demo deck"
+        )  # just the symbol, no button frame
         self.gear.clicked.connect(self.open_settings)
         self.gear.setStyleSheet("font-size: 20pt")
         top = QHBoxLayout()
@@ -405,7 +486,7 @@ class Window(QMainWindow):
         self.log_feed.line.connect(self.say)
         logging.getLogger("orca").addHandler(self.log_feed)
 
-        self.connection_state = None                    # connected / fault / offline / demo, once checked
+        self.connection_state = None  # connected / fault / offline / demo, once checked
         self.checker = ConnectionCheck(self)
         self.checker.result.connect(self.show_connection)
         self.check_timer = QTimer(self, interval=3000, timeout=self.check_connection)
@@ -416,20 +497,24 @@ class Window(QMainWindow):
     def show_centered(self, dialog: QDialog) -> int:
         """Show a dialog or message box modal, centred on the window. The platform places a dialog when it
         appears (macOS: the middle of the screen), so it is centred again just after it is shown."""
+
         def centre() -> None:
             frame = dialog.frameGeometry()
             frame.moveCenter(self.frameGeometry().center())
             dialog.move(frame.topLeft())
+
         dialog.adjustSize()
         centre()
-        QTimer.singleShot(0, centre)                    # runs inside exec(), once the dialog is on screen
+        QTimer.singleShot(0, centre)  # runs inside exec(), once the dialog is on screen
         return dialog.exec()
 
     def _page(self, *parts) -> QWidget:
         page, layout = QWidget(), QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         for part in parts:
-            (layout.addLayout if isinstance(part, QHBoxLayout) else layout.addWidget)(part)
+            (layout.addLayout if isinstance(part, QHBoxLayout) else layout.addWidget)(
+                part
+            )
         page.setLayout(layout)
         return page
 
@@ -438,7 +523,11 @@ class Window(QMainWindow):
         """Describe always; Run once a plan is ready to run on the cell (or while a run is going, so it can be
         watched)."""
         steps = {DESCRIBE}
-        if self.result is not None and self.result.ready and not self.demo_deck.isChecked():
+        if (
+            self.result is not None
+            and self.result.ready
+            and not self.demo_deck.isChecked()
+        ):
             steps.add(RUN)
         if self.runner is not None and (self.runner.isRunning() or self.rows):
             steps.add(RUN)
@@ -450,7 +539,9 @@ class Window(QMainWindow):
         self.pages.setCurrentIndex(step)
         self.update_steps()
         if step == RUN and self.state.text().startswith("planned"):
-            self.set_state("ready: Run on the cell asks for approval, checks the deck, then runs")
+            self.set_state(
+                "ready: Run on the cell asks for approval, checks the deck, then runs"
+            )
 
     def update_steps(self) -> None:
         """The step bar and the buttons that move between steps, after anything that changes what can be shown."""
@@ -459,14 +550,24 @@ class Window(QMainWindow):
             self.pages.setCurrentIndex(DESCRIBE)
         self.step_bar.show_steps(self.pages.currentIndex(), reachable)
         running = self.runner is not None and self.runner.isRunning()
-        self.run_button.setEnabled(RUN in reachable and self.result is not None and self.result.ready and not running)
+        self.run_button.setEnabled(
+            RUN in reachable
+            and self.result is not None
+            and self.result.ready
+            and not running
+        )
 
     def _examples_menu(self) -> QMenu:
         menu = QMenu(self)
         for example in all_examples():
-            action = QAction(f"{example.name}   ({'plan' if example.expect_plan else 'no plan'} expected)", menu)
+            action = QAction(
+                f"{example.name}   ({'plan' if example.expect_plan else 'no plan'} expected)",
+                menu,
+            )
             action.setToolTip(example.notes)
-            action.triggered.connect(lambda _=False, e=example: self.send_example(e.request))
+            action.triggered.connect(
+                lambda _=False, e=example: self.send_example(e.request)
+            )
             menu.addAction(action)
         menu.setToolTipsVisible(True)
         return menu
@@ -476,35 +577,47 @@ class Window(QMainWindow):
         return host, port
 
     # ---------------------------------------------------------------- the controller: settings and connection
-    PILL = {"connected": ("● Connected", "#2e7d32"), "fault": ("● Controller fault", "#ef6c00"),
-            "offline": ("● Not connected", "#c62828"), "demo": ("● Demo deck", "#757575")}
+    PILL = {
+        "connected": ("● Connected", "#2e7d32"),
+        "fault": ("● Controller fault", "#ef6c00"),
+        "offline": ("● Not connected", "#c62828"),
+        "demo": ("● Demo deck", "#757575"),
+    }
 
     def open_settings(self) -> None:
         before = self.settings.values()
         if self.show_centered(self.settings) != QDialog.Accepted:
-            self.settings.set_values(*before)          # Cancel: nothing changes
+            self.settings.set_values(*before)  # Cancel: nothing changes
             return
         if self.settings.values() != before:
             self.check_connection()
 
     def check_connection(self) -> None:
         if self.demo_deck.isChecked():
-            self.show_connection("demo", "planning against the demo deck; the controller is not used")
+            self.show_connection(
+                "demo", "planning against the demo deck; the controller is not used"
+            )
         else:
             self.checker.check(*self._address())
 
     def show_connection(self, state: str, detail: str) -> None:
         if state != "demo" and self.demo_deck.isChecked():
-            return                                     # an answer that arrived after switching to the demo deck
+            return  # an answer that arrived after switching to the demo deck
         text, colour = self.PILL[state]
         self.connection.setText(text)
         self.connection.setToolTip(detail)
-        self.connection.setStyleSheet(f"color: white; background: {colour}; border-radius: 9px; "
-                                      f"padding: 2px 10px; font-weight: 600")
+        self.connection.setStyleSheet(
+            f"color: white; background: {colour}; border-radius: 9px; "
+            f"padding: 2px 10px; font-weight: 600"
+        )
         self.connection_state = state
 
     def _inventory(self):
-        return DemoInventory() if self.demo_deck.isChecked() else ControllerInventory(*self._address())
+        return (
+            DemoInventory()
+            if self.demo_deck.isChecked()
+            else ControllerInventory(*self._address())
+        )
 
     def send_example(self, request: str) -> None:
         """An example picked from the list: sent at once, as a new conversation."""
@@ -516,7 +629,9 @@ class Window(QMainWindow):
         their views, back on the Describe step. Claude may still be working on the old conversation: its answer
         is dropped when it comes (the API call cannot be taken back). A run still going keeps its Run step."""
         if self.planning():
-            self.abandoned.append(self.planner)         # kept until it ends: Qt must not delete a running thread
+            self.abandoned.append(
+                self.planner
+            )  # kept until it ends: Qt must not delete a running thread
         self.abandoned = [p for p in self.abandoned if p.isRunning()]
         self.planner = None
         self.message.setPlainText(text)
@@ -540,13 +655,17 @@ class Window(QMainWindow):
 
     def set_state(self, text: str) -> None:
         self.state.setText(text)
-        self.state.setToolTip(text)                     # the whole message, when the status bar cuts it
+        self.state.setToolTip(text)  # the whole message, when the status bar cuts it
 
     # ---------------------------------------------------------------- plan
     def eventFilter(self, obj, event) -> bool:
         """Enter in the message box sends it; Shift+Enter starts a new line."""
-        if (obj is self.message and event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter)
-                and not event.modifiers() & Qt.ShiftModifier):
+        if (
+            obj is self.message
+            and event.type() == QEvent.KeyPress
+            and event.key() in (Qt.Key_Return, Qt.Key_Enter)
+            and not event.modifiers() & Qt.ShiftModifier
+        ):
             self.send()
             return True
         return super().eventFilter(obj, event)
@@ -577,7 +696,7 @@ class Window(QMainWindow):
         self._show_conversation(planning=True)
         self._chat_buttons(False)
         self.set_state("planning")
-        self.pages.setCurrentIndex(DESCRIBE)            # the conversation is where planning shows
+        self.pages.setCurrentIndex(DESCRIBE)  # the conversation is where planning shows
         self.update_steps()
         self.planner = PlanWorker(text, self._inventory(), history=self.conversation)
         self.planner.tool_call.connect(self.tool_called)
@@ -603,8 +722,14 @@ class Window(QMainWindow):
     def planned(self, result) -> None:
         if self._from_abandoned():
             return
-        self.result, self.report, self.conversation = result, result.report, result.conversation
-        self.activity.append(("plan" if result.ready else "claude", result.reply))   # "plan": a confirmed plan
+        self.result, self.report, self.conversation = (
+            result,
+            result.report,
+            result.conversation,
+        )
+        self.activity.append(
+            ("plan" if result.ready else "claude", result.reply)
+        )  # "plan": a confirmed plan
         if result.ready:
             self.plans.append(result)
         self._show_conversation()
@@ -619,8 +744,11 @@ class Window(QMainWindow):
         self.run_button.setText("Run on the cell")
         # The plan is in the conversation, in green: Claude's words, the job size and the deck check, with
         # Details (its structure, in a popup) and Run this. The window stays on the chat.
-        self.set_state("planned: Run this to run it" if not self.demo_deck.isChecked()
-                       else "planned against the demo deck: connect a controller (⚙) and plan again to run it")
+        self.set_state(
+            "planned: Run this to run it"
+            if not self.demo_deck.isChecked()
+            else "planned against the demo deck: connect a controller (⚙) and plan again to run it"
+        )
 
     def _link(self, url) -> None:
         """The links under a confirmed plan: Details shows its structure in a popup; Run this takes that plan (an
@@ -630,7 +758,9 @@ class Window(QMainWindow):
             return
         if url.scheme() != "run" or self.planning():
             return
-        if self.runner is None or not self.runner.isRunning():   # a run going keeps its plan; just show it
+        if (
+            self.runner is None or not self.runner.isRunning()
+        ):  # a run going keeps its plan; just show it
             result = self.plans[int(url.path())]
             if result is not self.result:
                 self.result, self.report = result, result.report
@@ -642,56 +772,97 @@ class Window(QMainWindow):
         left, its tool calls as small grey lines between them. `planning`: Claude is still working."""
         palette = self.reply.palette()
         base, accent = palette.color(QPalette.Base), palette.color(QPalette.Highlight)
-        mine = _mix(base, accent, 0.25).name()                         # a light (or dark) tint of the accent
+        mine = _mix(base, accent, 0.25).name()  # a light (or dark) tint of the accent
         theirs = palette.color(QPalette.AlternateBase).name()
-        confirmed = _mix(base, QColor("#2e7d32"), 0.25).name()          # a plan marked ready: the pill's green, light
+        confirmed = _mix(
+            base, QColor("#2e7d32"), 0.25
+        ).name()  # a plan marked ready: the pill's green, light
         blocks, plans = [], 0
-        runnable = not self.demo_deck.isChecked()       # a demo-deck plan can be reviewed, not run
+        runnable = (
+            not self.demo_deck.isChecked()
+        )  # a demo-deck plan can be reviewed, not run
         for kind, text in self.activity:
             if kind == "you":
-                blocks.append(_bubble(html.escape(text).replace("\n", "<br>"), mine, right=True))
-            elif kind == "plan":                        # a confirmed plan: green, its size, Details and Run this
+                blocks.append(
+                    _bubble(html.escape(text).replace("\n", "<br>"), mine, right=True)
+                )
+            elif (
+                kind == "plan"
+            ):  # a confirmed plan: green, its size, Details and Run this
                 result = self.plans[plans]
-                run = (f'&nbsp;&nbsp; <a href="run:{plans}" style="color: white; background-color: #2e7d32; '
-                       f'text-decoration: none; font-weight: 600">&nbsp; Run this ▶ &nbsp;</a>') if runnable else ""
-                links = f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
+                run = (
+                    (
+                        f'&nbsp;&nbsp; <a href="run:{plans}" style="color: white; background-color: #2e7d32; '
+                        f'text-decoration: none; font-weight: 600">&nbsp; Run this ▶ &nbsp;</a>'
+                    )
+                    if runnable
+                    else ""
+                )
+                links = (
+                    f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
+                )
                 job = f'<p style="font-size: small">{_job_html(result.spec, result.report)}</p>'
-                blocks.append(_bubble(_markdown_html(text) + job + links, confirmed, right=False))
+                blocks.append(
+                    _bubble(_markdown_html(text) + job + links, confirmed, right=False)
+                )
                 plans += 1
             elif kind == "claude":
                 blocks.append(_bubble(_markdown_html(text), theirs, right=False))
             elif kind == "tool":
-                blocks.append(f'<p style="color: gray; font-size: small; margin: 2px 10px">Claude calls '
-                              f'<code>{html.escape(text)}</code></p>')
+                blocks.append(
+                    f'<p style="color: gray; font-size: small; margin: 2px 10px">Claude calls '
+                    f"<code>{html.escape(text)}</code></p>"
+                )
             else:
-                blocks.append(f'<p style="color: #c62828; margin: 6px 10px"><b>Planning failed:</b> '
-                              f'{html.escape(text)}</p>')
+                blocks.append(
+                    f'<p style="color: #c62828; margin: 6px 10px"><b>Planning failed:</b> '
+                    f"{html.escape(text)}</p>"
+                )
         if planning:
-            blocks.append('<p style="color: gray; margin: 6px 10px"><i>Claude is planning ...</i></p>')
+            blocks.append(
+                '<p style="color: gray; margin: 6px 10px"><i>Claude is planning ...</i></p>'
+            )
         self.reply.setHtml("".join(blocks))
-        self.message.setPlaceholderText("" if self.activity else FIRST_MESSAGE_HINT)   # the hint only before it starts
-        self.reply.verticalScrollBar().setValue(self.reply.verticalScrollBar().maximum())
+        self.message.setPlaceholderText(
+            "" if self.activity else FIRST_MESSAGE_HINT
+        )  # the hint only before it starts
+        self.reply.verticalScrollBar().setValue(
+            self.reply.verticalScrollBar().maximum()
+        )
 
     # ---------------------------------------------------------------- run
     def run(self) -> None:
         spec = self.result.spec
         host, port = self._address()
-        report = validate(spec, ControllerInventory(host, port))      # the deck may have changed since planning
+        report = validate(
+            spec, ControllerInventory(host, port)
+        )  # the deck may have changed since planning
         if not report.ok:
-            self.show_centered(QMessageBox(QMessageBox.Warning, "Not run",
-                                           "The deck no longer fits the plan:\n\n" + report.text(), parent=self))
+            self.show_centered(
+                QMessageBox(
+                    QMessageBox.Warning,
+                    "Not run",
+                    "The deck no longer fits the plan:\n\n" + report.text(),
+                    parent=self,
+                )
+            )
             return
         vials = sum(len(v) for v in report.vials.values())
-        approve = QMessageBox(QMessageBox.Question, "Approve the plan",
-                              f"Run '{spec.name}' on the cell at {host}:{port}?\n\n{spec.summary}\n\n"
-                              f"{vials} vials will be moved.", QMessageBox.Yes | QMessageBox.No, self)
+        approve = QMessageBox(
+            QMessageBox.Question,
+            "Approve the plan",
+            f"Run '{spec.name}' on the cell at {host}:{port}?\n\n{spec.summary}\n\n"
+            f"{vials} vials will be moved.",
+            QMessageBox.Yes | QMessageBox.No,
+            self,
+        )
         if self.show_centered(approve) != QMessageBox.Yes:
             return
         self._fill_table(spec, report)
         self.feed.clear()
         self.say(f"approved: {spec.name} ({vials} vials)")
         self.run_button.setEnabled(False)
-        self.send_button.setEnabled(False)            # the plan stays as it is while it runs
+        self.send_button.setEnabled(False)  # the plan stays as it is while it runs
         self.stop_button.setEnabled(True)
         self.runner = RunWorker(spec, report, host, port)
         self.run_started = self.run_finished = None
@@ -704,10 +875,17 @@ class Window(QMainWindow):
 
     def _run_state(self, state: str) -> None:
         if state == "running":
-            self.run_started = time.monotonic()        # the clock starts when Orca starts, not while it builds
+            self.run_started = (
+                time.monotonic()
+            )  # the clock starts when Orca starts, not while it builds
         if state == "finished" and self.run_started and not self.run_finished:
             self.run_finished = time.monotonic()
-        self.set_state({"building": "building the Orca system (arm routes)", "running": "running"}.get(state, state))
+        self.set_state(
+            {
+                "building": "building the Orca system (arm routes)",
+                "running": "running",
+            }.get(state, state)
+        )
 
     def _show_clock(self) -> None:
         if not self.run_started:
@@ -715,19 +893,29 @@ class Window(QMainWindow):
         elapsed = (self.run_finished or time.monotonic()) - self.run_started
         done = self.runner.vials_finished()
         rate = done / (elapsed / 60) if elapsed > 1 else 0.0
-        self.clock.setText(f"{int(elapsed // 60)}:{int(elapsed % 60):02d}   {done}/{len(self.rows)} vials   "
-                           f"{rate:.1f} vials/min")
+        self.clock.setText(
+            f"{int(elapsed // 60)}:{int(elapsed % 60):02d}   {done}/{len(self.rows)} vials   "
+            f"{rate:.1f} vials/min"
+        )
 
     def _fill_table(self, spec: WorkflowSpec, report: Report) -> None:
         from .compiler import vial_name
+
         self.table.setRowCount(0)
         self.rows = {}
         for p in spec.processes:
             for well, target in report.moves[p.id]:
                 name = vial_name(p.source.bay, well)
                 via = report.routes.get((p.source.bay, well))
-                path = (f"bay {p.source.bay} {well}" + (f" -> (bay {via[0]} {via[1]})" if via else "")
-                        + (" -> (a route decides)" if p.routes else f" -> bay {p.destination.bay} {target}"))
+                path = (
+                    f"bay {p.source.bay} {well}"
+                    + (f" -> (bay {via[0]} {via[1]})" if via else "")
+                    + (
+                        " -> (a route decides)"
+                        if p.routes
+                        else f" -> bay {p.destination.bay} {target}"
+                    )
+                )
                 self.rows[name] = self.table.rowCount()
                 self.table.insertRow(self.table.rowCount())
                 for col, text in enumerate([path, p.id, "waiting"]):
@@ -745,15 +933,27 @@ class Window(QMainWindow):
             if row is None:
                 continue
             done += record["status"] in ("done", "no_read")
-            if record.get("to", "").startswith("bay") and "route decides" in self.table.item(row, 0).text():
+            if (
+                record.get("to", "").startswith("bay")
+                and "route decides" in self.table.item(row, 0).text()
+            ):
                 start = self.table.item(row, 0).text().split(" -> ")[0]
-                self.table.setItem(row, 0, QTableWidgetItem(f"{start} -> {record['to']}"))   # decided mid-flight
-            values = [record["status"], record.get("code") or "", _num(record.get("grams"), 3),
-                      _num(record.get("celsius"), 1), "; ".join(record.get("rules", []))]
+                self.table.setItem(
+                    row, 0, QTableWidgetItem(f"{start} -> {record['to']}")
+                )  # decided mid-flight
+            values = [
+                record["status"],
+                record.get("code") or "",
+                _num(record.get("grams"), 3),
+                _num(record.get("celsius"), 1),
+                "; ".join(record.get("rules", [])),
+            ]
             for col, text in enumerate(values, start=2):
                 self.table.setItem(row, col, QTableWidgetItem(str(text)))
         if self.state.text().startswith("running"):
-            self.set_state(f"running: {done} of {len(self.rows)} vials through their steps")
+            self.set_state(
+                f"running: {done} of {len(self.rows)} vials through their steps"
+            )
         self._show_clock()
 
     def stop(self) -> None:
@@ -769,8 +969,14 @@ class Window(QMainWindow):
             self.run_finished = time.monotonic()
         self.refresh()
         self.phase.setText(f"Orca: {self.runner.orca_phase()}")
-        self.set_state({"completed": "completed", "stopped": "stopped: the heater is off; vials in an instrument "
-                        "or the gripper stay there", "failed": f"failed: {detail}"}[outcome])
+        self.set_state(
+            {
+                "completed": "completed",
+                "stopped": "stopped: the heater is off; vials in an instrument "
+                "or the gripper stay there",
+                "failed": f"failed: {detail}",
+            }[outcome]
+        )
         self.say(f"run {outcome}" + (f": {detail}" if detail else ""))
         self.stop_button.setEnabled(False)
         self.send_button.setEnabled(True)
@@ -778,7 +984,9 @@ class Window(QMainWindow):
         # The plan can run again (a swap undoes itself the second time): Run checks the deck again first and
         # refuses with the reason if the plan no longer fits, e.g. the source wells are now empty.
         self.run_button.setEnabled(self.result is not None and self.result.ready)
-        self.run_button.setText("Run again" if outcome == "completed" else "Run on the cell")
+        self.run_button.setText(
+            "Run again" if outcome == "completed" else "Run on the cell"
+        )
 
 
 class PlanDetails(QDialog):
@@ -801,20 +1009,40 @@ def _spec_tree(spec: WorkflowSpec) -> QTreeWidgetItem:
     root = QTreeWidgetItem([f"{spec.name}: {spec.summary}"])
     for p in spec.processes:
         where = "routes below, otherwise " if p.routes else ""
-        item = QTreeWidgetItem([f"{p.id}: bay {p.source.bay} {p.source.describe()} -> {where}{p.destination.describe()}"])
+        item = QTreeWidgetItem(
+            [
+                f"{p.id}: bay {p.source.bay} {p.source.describe()} -> {where}{p.destination.describe()}"
+            ]
+        )
         for step in p.steps:
-            values = ", ".join(f"{k} {v}" for k, v in step.model_dump(exclude={"op", "rules"}).items())
+            values = ", ".join(
+                f"{k} {v}" for k, v in step.model_dump(exclude={"op", "rules"}).items()
+            )
             s = QTreeWidgetItem([f"{step.op}" + (f" ({values})" if values else "")])
             for rule in step.rules:
-                then = rule.then if rule.then == "skip" else rule.then.model_dump(exclude_none=True)
+                then = (
+                    rule.then
+                    if rule.then == "skip"
+                    else rule.then.model_dump(exclude_none=True)
+                )
                 s.addChild(QTreeWidgetItem([f"if {rule.when.describe()}: {then}"]))
             item.addChild(s)
         for route in p.routes:
-            item.addChild(QTreeWidgetItem([f"route: if {route.when.describe()}: {route.then.describe()}"]))
+            item.addChild(
+                QTreeWidgetItem(
+                    [f"route: if {route.when.describe()}: {route.then.describe()}"]
+                )
+            )
         root.addChild(item)
     if spec.transit:
-        root.addChild(QTreeWidgetItem(["transit wells (one vial of each swap waits there): "
-                                       + ", ".join(t.describe() for t in spec.transit)]))
+        root.addChild(
+            QTreeWidgetItem(
+                [
+                    "transit wells (one vial of each swap waits there): "
+                    + ", ".join(t.describe() for t in spec.transit)
+                ]
+            )
+        )
     return root
 
 
@@ -828,17 +1056,29 @@ def _job_html(spec: WorkflowSpec, report: Report) -> str:
         moves += n * (len(p.steps) + 1)
         heater[0] += n * (len(heats) - optional)
         heater[1] += n * len(heats)
-        lines.append(f"{html.escape(p.id)}: {n} vials, " + (f"{len(p.steps)} step(s)" if p.steps else "rack-to-rack move"))
-    moves += len(report.routes)                        # a vial going via a transit well moves once more
+        lines.append(
+            f"{html.escape(p.id)}: {n} vials, "
+            + (f"{len(p.steps)} step(s)" if p.steps else "rack-to-rack move")
+        )
+    moves += len(report.routes)  # a vial going via a transit well moves once more
     size = f"Job size: {sum(len(v) for v in report.vials.values())} vials, up to {moves} arm moves"
     if heater[1]:
-        size += (f", {heater[0]}" + (f" to {heater[1]}" if heater[1] != heater[0] else "") + " heater visits")
-    checks = "<br>".join(f"⚠ {html.escape(w)}" for w in report.warnings) or "Deck check: no problems found."
+        size += (
+            f", {heater[0]}"
+            + (f" to {heater[1]}" if heater[1] != heater[0] else "")
+            + " heater visits"
+        )
+    checks = (
+        "<br>".join(f"⚠ {html.escape(w)}" for w in report.warnings)
+        or "Deck check: no problems found."
+    )
     return "<br>".join(lines) + f"<br><b>{size}</b><br>{checks}"
 
 
 def _mix(a: QColor, b: QColor, share: float) -> QColor:
-    return QColor(*(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+    return QColor(
+        *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))
+    )
 
 
 def _markdown_html(text: str) -> str:
@@ -854,8 +1094,10 @@ def _bubble(inner: str, colour: str, right: bool) -> str:
     left (Claude's) by an empty cell."""
     cell = f'<td bgcolor="{colour}" style="padding: 8px">{inner}</td>'
     gap = '<td width="18%"></td>'
-    return (f'<table width="100%" cellspacing="6" cellpadding="8"><tr>{gap + cell if right else cell + gap}'
-            f'</tr></table>')
+    return (
+        f'<table width="100%" cellspacing="6" cellpadding="8"><tr>{gap + cell if right else cell + gap}'
+        f"</tr></table>"
+    )
 
 
 def _num(value, digits: int) -> str:
@@ -863,7 +1105,7 @@ def _num(value, digits: int) -> str:
 
 
 def main() -> None:
-    load_env()                                         # ANTHROPIC_API_KEY from .env
+    load_env()  # ANTHROPIC_API_KEY from .env
     logging.getLogger("orca").setLevel(logging.INFO)
     app = QApplication(sys.argv)
     window = Window()

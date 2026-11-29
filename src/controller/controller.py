@@ -20,13 +20,31 @@ import time
 
 from .deck import Deck
 from .devices import Devices
-from .errors import (ArmFault, ControllerBusy, ControllerFault, DeviceError, DeviceTimeout, InvalidRequest,
-                     OperationError, VialLost)
+from .errors import (
+    ArmFault,
+    ControllerBusy,
+    ControllerFault,
+    DeviceError,
+    DeviceTimeout,
+    InvalidRequest,
+    OperationError,
+    VialLost,
+)
 from .operations import Workcell
 
 # Which piece of hardware each operation occupies (None: a read that needs nothing exclusive).
-RESOURCE = {"home": "arm", "pick": "arm", "place": "arm", "scan": "scanner", "weigh": "balance",
-            "tare": "balance", "heat": "heater", "temperature": "heater", "heater_off": "heater", "rack_map": None}
+RESOURCE = {
+    "home": "arm",
+    "pick": "arm",
+    "place": "arm",
+    "scan": "scanner",
+    "weigh": "balance",
+    "tare": "balance",
+    "heat": "heater",
+    "temperature": "heater",
+    "heater_off": "heater",
+    "rack_map": None,
+}
 OPERATIONS = tuple(RESOURCE)
 
 
@@ -42,7 +60,7 @@ def where_words(where) -> list:
         return [str(w) for w in where]
     if isinstance(where, str) and where.strip():
         return where.split()
-    raise InvalidRequest("missing 'where', e.g. \"3 A1\" or \"scanner\"")
+    raise InvalidRequest('missing \'where\', e.g. "3 A1" or "scanner"')
 
 
 class Controller:
@@ -73,10 +91,15 @@ class Controller:
     # ------------------------------------------------------------------ status
     def status(self) -> dict:
         busy = sorted(name for name, lock in self._locks.items() if lock.locked())
-        return {"fault": self.fault, "busy": bool(busy), "busy_hardware": busy,
-                "at": self.cell.at.name if self.cell.at else None,
-                "bays": sorted(self.deck.bays), "stations": sorted(self.deck.stations),
-                "operations": list(OPERATIONS)}
+        return {
+            "fault": self.fault,
+            "busy": bool(busy),
+            "busy_hardware": busy,
+            "at": self.cell.at.name if self.cell.at else None,
+            "bays": sorted(self.deck.bays),
+            "stations": sorted(self.deck.stations),
+            "operations": list(OPERATIONS),
+        }
 
     def events(self, n: int = 50) -> list:
         return self._events[-n:]
@@ -86,7 +109,9 @@ class Controller:
         """Run one operation and return its result. Raises ControllerBusy / ControllerFault (nothing
         happened), InvalidRequest (can never work as asked) or the operation's own error."""
         if op not in OPERATIONS:
-            raise InvalidRequest(f"unknown operation {op!r} (have {', '.join(OPERATIONS)})")
+            raise InvalidRequest(
+                f"unknown operation {op!r} (have {', '.join(OPERATIONS)})"
+            )
         if self.fault:
             raise ControllerFault(f"faulted: {self.fault}; clear_fault first")
         resource = RESOURCE[op]
@@ -101,7 +126,7 @@ class Controller:
         async with lock or contextlib.nullcontext():
             try:
                 result = await fn(**args)
-            except ValueError as exc:                    # bad address, bad well name
+            except ValueError as exc:  # bad address, bad well name
                 raise InvalidRequest(str(exc))
             except (ArmFault, DeviceTimeout, VialLost) as exc:
                 self.cell.forget_position()
@@ -146,7 +171,9 @@ class Controller:
             return await self.cell.heat(celsius)
         except DeviceError as exc:
             if exc.code == "RANGE":
-                raise InvalidRequest(f"heat: {celsius:g} C is outside the heater's range")
+                raise InvalidRequest(
+                    f"heat: {celsius:g} C is outside the heater's range"
+                )
             if exc.code == "NO_VIAL":
                 raise OperationError("heat: no vial in the heater")
             raise
@@ -165,7 +192,12 @@ class Controller:
             raise OperationError("no tube map available on this hardware")
         self.deck.bay(int(bay))
         r = await self.admin.call(cmd="rack_map", slot=int(bay))
-        return {"bay": int(bay), "present": r["present"], "barcode": r["barcode"], "occupied": r["occupied"]}
+        return {
+            "bay": int(bay),
+            "present": r["present"],
+            "barcode": r["barcode"],
+            "occupied": r["occupied"],
+        }
 
     # ------------------------------------------------------------------ operator actions
     async def emergency_stop(self) -> None:

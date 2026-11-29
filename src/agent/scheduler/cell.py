@@ -21,8 +21,12 @@ import abc
 import inspect
 
 from cheshire_drivers.command_timings import command_timing
-from cheshire_drivers.driver_errors import (DriverError, DriverOutcomeUnknownError, DriverRefusedError,
-                                            DriverRejectedError)
+from cheshire_drivers.driver_errors import (
+    DriverError,
+    DriverOutcomeUnknownError,
+    DriverRefusedError,
+    DriverRejectedError,
+)
 from cheshire_drivers.interfaces import BaseDriver, ITransporterDriver
 from cheshire_drivers.sims import SimTransporterDriver
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
@@ -35,9 +39,20 @@ from orca.runtime.teachpoint_service import seeded_teachpoint_service
 
 from controller.deck import Deck
 
-from .core import CoreFailed, CoreRefused, CoreRejected, CoreUnknown, ControllerConfig, CellCore
+from .core import (
+    CoreFailed,
+    CoreRefused,
+    CoreRejected,
+    CoreUnknown,
+    ControllerConfig,
+    CellCore,
+)
 
-STATIONS = {"code_reader": "scanner", "balance": "balance", "heater": "heater"}   # Orca name -> controller
+STATIONS = {
+    "code_reader": "scanner",
+    "balance": "balance",
+    "heater": "heater",
+}  # Orca name -> controller
 
 
 def well_position(bay: int, well: str) -> str:
@@ -59,10 +74,10 @@ def address(position_id: str) -> str:
 async def _guard(coro):
     """Run a core call and turn its outcome into the driver error Orca acts on:
 
-        CoreRefused  -> DriverRefusedError         nothing happened, busy or faulted: ask again later
-        CoreRejected -> DriverRejectedError        can never work as asked: do not ask again
-        CoreFailed   -> DriverError (FAILED)       something went wrong in the cell: someone has to look
-        CoreUnknown  -> DriverOutcomeUnknownError  the answer was lost: check before retrying
+    CoreRefused  -> DriverRefusedError         nothing happened, busy or faulted: ask again later
+    CoreRejected -> DriverRejectedError        can never work as asked: do not ask again
+    CoreFailed   -> DriverError (FAILED)       something went wrong in the cell: someone has to look
+    CoreUnknown  -> DriverOutcomeUnknownError  the answer was lost: check before retrying
     """
     try:
         return await coro
@@ -106,13 +121,21 @@ class CellArmDriver(ITransporterDriver):
 
     @command_timing(typical=5.0, max=60.0)
     async def pick_at_coords(self, request) -> None:
-        r = await _guard(self.core.execute("pick", {"where": address(request.teachpoint.position_id)}))
+        r = await _guard(
+            self.core.execute(
+                "pick", {"where": address(request.teachpoint.position_id)}
+            )
+        )
         if not r.get("picked", True):
             raise DriverError(f"no vial at {request.teachpoint.position_id}")
 
     @command_timing(typical=5.0, max=60.0)
     async def place_at_coords(self, request) -> None:
-        await _guard(self.core.execute("place", {"where": address(request.teachpoint.position_id)}))
+        await _guard(
+            self.core.execute(
+                "place", {"where": address(request.teachpoint.position_id)}
+            )
+        )
 
     # Orca keeps a simulated arm's picture of the deck in step with these. On the cell the deck is what it
     # is (the controller and the simulator know where each vial stands), so there is nothing to do.
@@ -209,8 +232,18 @@ class SimStationDriver(BaseDriver):
             return {"target": self.target, "celsius": 22.0}
         if op == "temperature":
             if self.target is None:
-                return {"celsius": 22.0, "target": None, "state": "OFF", "stable": False}
-            return {"celsius": self.target, "target": self.target, "state": "STABLE", "stable": True}
+                return {
+                    "celsius": 22.0,
+                    "target": None,
+                    "state": "OFF",
+                    "stable": False,
+                }
+            return {
+                "celsius": self.target,
+                "target": self.target,
+                "state": "STABLE",
+                "stable": True,
+            }
         if op == "heater_off":
             self.target = None
         return {}
@@ -224,13 +257,17 @@ def _refuse_unsupported(cls) -> None:
 
         def make(n, is_async):
             if is_async:
+
                 async def refuse(self, *a, **k):
                     raise DriverRejectedError(f"{n} is not supported by this arm")
             else:
+
                 def refuse(self, *a, **k):
                     raise DriverRejectedError(f"{n} is not supported by this arm")
+
             refuse.__name__ = n
             return refuse
+
         setattr(cls, name, make(name, inspect.iscoroutinefunction(base)))
     abc.update_abstractmethods(cls)
 
@@ -245,28 +282,47 @@ class _Drivers:
     def __init__(self, live, sim):
         self.live, self.sim = live, sim
 
-    def build_drivers(self, device_type: str, name: str, *, deck_modeling: bool = False):
+    def build_drivers(
+        self, device_type: str, name: str, *, deck_modeling: bool = False
+    ):
         return self.live, self.sim
 
 
 class CellArm(Transporter):
-
-    def __init__(self, name: str, config: ControllerConfig | None = None, teachpoints: list | None = None,
-                 sim_override: WorkflowRunMode | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        config: ControllerConfig | None = None,
+        teachpoints: list | None = None,
+        sim_override: WorkflowRunMode | None = None,
+    ) -> None:
         store = seeded_teachpoint_service(teachpoints or [])
         if is_factory_bound():
             super().__init__(name, teachpoint_store=store, sim_override=sim_override)
         else:
-            with use_device_factory(_Drivers(CellArmDriver(config, name), SimTransporterDriver(name))):
-                super().__init__(name, teachpoint_store=store, sim_override=sim_override)
+            with use_device_factory(
+                _Drivers(CellArmDriver(config, name), SimTransporterDriver(name))
+            ):
+                super().__init__(
+                    name, teachpoint_store=store, sim_override=sim_override
+                )
 
 
 class _Station(Device[BaseDriver]):
     LIVE_DRIVER: type = StationDriver
 
-    def __init__(self, name: str, config: ControllerConfig | None = None,
-                 sim_override: WorkflowRunMode | None = None) -> None:
-        super().__init__(name, self.LIVE_DRIVER(config), SimStationDriver(name), sim_override=sim_override)
+    def __init__(
+        self,
+        name: str,
+        config: ControllerConfig | None = None,
+        sim_override: WorkflowRunMode | None = None,
+    ) -> None:
+        super().__init__(
+            name,
+            self.LIVE_DRIVER(config),
+            SimStationDriver(name),
+            sim_override=sim_override,
+        )
 
 
 class CodeReader(_Station):
@@ -309,7 +365,9 @@ class Heater(_Station):
 VIAL_TYPE = "Thermo_Nunc_96_well_plate_1300uL_Rb"
 
 
-def layout(deck: Deck, bays=(3, 8), rows: str | None = None, wells: set | None = None) -> tuple:
+def layout(
+    deck: Deck, bays=(3, 8), rows: str | None = None, wells: set | None = None
+) -> tuple:
     """Rack-well positions for `bays` (only `rows`, or only the (bay, well) pairs in `wells`, if given) and the
     arm's teachpoints, from the controller's deck file: returns ({position name: PlatePad}, [Teachpoint]).
 
@@ -317,13 +375,24 @@ def layout(deck: Deck, bays=(3, 8), rows: str | None = None, wells: set | None =
     square of the number of positions: teach only the wells the workflows use."""
     pads, points = {}, []
     # From above: the controller lifts to its safe height and lowers to the deck's grip height itself.
-    straight_down = AccessConfig(name="vertical", access_type="vertical",
-                                 vertical_clearance=deck.safe_z - deck.grip_z, gripper_offset=0.0)
+    straight_down = AccessConfig(
+        name="vertical",
+        access_type="vertical",
+        vertical_clearance=deck.safe_z - deck.grip_z,
+        gripper_offset=0.0,
+    )
 
     def teach(position: str, xy: tuple) -> None:
-        points.append(Teachpoint(position, CartesianCoordinates(x=xy[0], y=xy[1], z=deck.grip_z,
-                                                                yaw=0.0, pitch=90.0, roll=0.0),
-                                 orientation="landscape", access=straight_down))
+        points.append(
+            Teachpoint(
+                position,
+                CartesianCoordinates(
+                    x=xy[0], y=xy[1], z=deck.grip_z, yaw=0.0, pitch=90.0, roll=0.0
+                ),
+                orientation="landscape",
+                access=straight_down,
+            )
+        )
 
     for bay in bays:
         for well in deck.wells(bay):

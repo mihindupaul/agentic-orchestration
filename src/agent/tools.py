@@ -28,8 +28,12 @@ from .spec import COLUMNS, ROW_LETTERS, WorkflowSpec
 from .validator import Report, validate
 
 CELL = {
-    "rack_bays": {"bays": list(range(1, 9)), "rows": ROW_LETTERS, "columns": f"{COLUMNS.start}-{COLUMNS.stop - 1}",
-                  "wells_per_rack": len(ROW_LETTERS) * len(COLUMNS)},
+    "rack_bays": {
+        "bays": list(range(1, 9)),
+        "rows": ROW_LETTERS,
+        "columns": f"{COLUMNS.start}-{COLUMNS.stop - 1}",
+        "wells_per_rack": len(ROW_LETTERS) * len(COLUMNS),
+    },
     "instruments": {
         "code_reader": "reads the 2D code of one vial (step: scan)",
         "balance": "weighs one vial (step: weigh)",
@@ -37,44 +41,52 @@ CELL = {
     },
     "arm": "moves one vial at a time between rack wells and instruments; the scheduler does the moves",
     "parallel": "processes run at the same time; while a vial heats, the arm and the other instruments serve "
-                "other vials. Each instrument holds one vial at a time.",
+    "other vials. Each instrument holds one vial at a time.",
     "steps": {
-        "scan": {"tries": "1-10, default 3", "measures": "code (text, missing if unread), read (true/false)"},
+        "scan": {
+            "tries": "1-10, default 3",
+            "measures": "code (text, missing if unread), read (true/false)",
+        },
         "weigh": {"measures": "grams"},
-        "heat": {"celsius": "25-100", "hold_s": "0-3600 seconds at temperature", "measures": "celsius"},
+        "heat": {
+            "celsius": "25-100",
+            "hold_s": "0-3600 seconds at temperature",
+            "measures": "celsius",
+        },
     },
     "rules": "any step can carry rules: per-vial decisions on a value an earlier step of the same process "
-             "measured. Tests: lt, le, gt, ge (grams, celsius), eq (any value), starts_with, ends_with (code). "
-             "Outcomes: skip the step, or run it with changed values (scan: tries; heat: celsius, hold_s; "
-             "weigh: skip only). The first rule that holds decides. A skipped step is decided "
-             "before the vial moves, so the vial does not go to that instrument at all.",
+    "measured. Tests: lt, le, gt, ge (grams, celsius), eq (any value), starts_with, ends_with (code). "
+    "Outcomes: skip the step, or run it with changed values (scan: tries; heat: celsius, hold_s; "
+    "weigh: skip only). The first rule that holds decides. A skipped step is decided "
+    "before the vial moves, so the vial does not go to that instrument at all.",
     "sources": "a process takes vials from one bay: whole rows (row letters), whole columns (numbers 1-12) or "
-               "chosen wells (e.g. A6, B6, C6, D6 for the first four vials of column 6)",
+    "chosen wells (e.g. A6, B6, C6, D6 for the first four vials of column 6)",
     "destinations": "a process puts its vials into one bay, which may be the source bay: the same well "
-                    "positions (default), other rows (one row letter per source row, the column stays), other "
-                    "columns (one number per source column, the row stays) or chosen wells (one per source well, "
-                    "paired in order). A destination well must be free, or hold a vial the plan moves away. A "
-                    "process with no steps is a plain move: the arm takes each vial straight to its destination",
+    "positions (default), other rows (one row letter per source row, the column stays), other "
+    "columns (one number per source column, the row stays) or chosen wells (one per source well, "
+    "paired in order). A destination well must be free, or hold a vial the plan moves away. A "
+    "process with no steps is a plain move: the arm takes each vial straight to its destination",
     "routes": "a process can decide each vial's destination while it runs: routes are rules (the same tests as "
-              "step rules) on a value one of its steps measures, each with a destination; the first that holds "
-              "decides, otherwise the vial goes to the process's destination. Back to where it came from is the "
-              "source bay, same wells. Every well a route may send a vial to must be free now (or the vial's own "
-              "well) and not used by any other vial of the plan",
+    "step rules) on a value one of its steps measures, each with a destination; the first that holds "
+    "decides, otherwise the vial goes to the process's destination. Back to where it came from is the "
+    "source bay, same wells. Every well a route may send a vial to must be free now (or the vial's own "
+    "well) and not used by any other vial of the plan",
     "transit": "moves that form a cycle (a swap: row A to row H while row H goes to row A) need a free well "
-               "where one vial of each cycle waits: one transit well per cycle (12 for a swap of two full rows). "
-               "Choose them from rack_inventory: wells that are empty and that no vial of the plan is taken "
-               "from or put into. A chain (A to B while B goes to a free C) needs none",
+    "where one vial of each cycle waits: one transit well per cycle (12 for a swap of two full rows). "
+    "Choose them from rack_inventory: wells that are empty and that no vial of the plan is taken "
+    "from or put into. A chain (A to B while B goes to a free C) needs none",
 }
 
 
 @dataclass
 class PlanBox:
     """Where submit_workflow leaves the accepted spec, for the code that started the agent."""
+
     spec: WorkflowSpec | None = None
-    report: Report | None = None                      # the validator's findings on the accepted spec
-    attempts: list = field(default_factory=list)      # every submission, accepted or not
-    ready: bool = False                               # mark_plan_ready was called for the accepted spec
-    ready_note: str = ""                              # what Claude said when it marked the plan ready
+    report: Report | None = None  # the validator's findings on the accepted spec
+    attempts: list = field(default_factory=list)  # every submission, accepted or not
+    ready: bool = False  # mark_plan_ready was called for the accepted spec
+    ready_note: str = ""  # what Claude said when it marked the plan ready
 
 
 def make_tools(inventory: Inventory, box: PlanBox) -> list:
@@ -106,7 +118,14 @@ def make_tools(inventory: Inventory, box: PlanBox) -> list:
         occupied = rack["occupied"]
         rows = {row: sum(w[0] == row for w in occupied) for row in ROW_LETTERS}
         columns = {col: sum(w[1:] == str(col) for w in occupied) for col in COLUMNS}
-        return json.dumps({**rack, "count": len(occupied), "vials_per_row": rows, "vials_per_column": columns})
+        return json.dumps(
+            {
+                **rack,
+                "count": len(occupied),
+                "vials_per_row": rows,
+                "vials_per_column": columns,
+            }
+        )
 
     def submit_workflow(**spec) -> str:
         box.attempts.append(spec)
@@ -116,15 +135,19 @@ def make_tools(inventory: Inventory, box: PlanBox) -> list:
             # Raised as a ToolError so Claude sees *which* field is wrong; any other exception would reach it
             # only as "Invalid arguments for function submit_workflow", with nothing to fix it by.
             raise ToolError("spec rejected:\n" + _readable(exc)) from exc
-        report = validate(checked, inventory)                  # the deck as it is now
+        report = validate(checked, inventory)  # the deck as it is now
         if not report.ok:
             raise ToolError("the deck cannot run this plan:\n" + report.text())
         box.spec, box.report = checked, report
-        box.ready, box.ready_note = False, ""                   # a new spec has to be marked ready again
-        moved = ", ".join(f"{pid}: {len(wells)} vials" for pid, wells in report.vials.items())
+        box.ready, box.ready_note = False, ""  # a new spec has to be marked ready again
+        moved = ", ".join(
+            f"{pid}: {len(wells)} vials" for pid, wells in report.vials.items()
+        )
         if report.routes:
             moved += f"; {len(report.routes)} vial(s) wait in a transit well"
-        return f"accepted ({moved})" + ("".join(f"\nwarning: {w}" for w in report.warnings))
+        return f"accepted ({moved})" + (
+            "".join(f"\nwarning: {w}" for w in report.warnings)
+        )
 
     # The input schema comes from the WorkflowSpec model; the SDK validates Claude's arguments against it before
     # the function runs, and a failure goes back to Claude as an error it can correct.
@@ -163,4 +186,7 @@ def make_tools(inventory: Inventory, box: PlanBox) -> list:
 
 def _readable(exc: ValidationError) -> str:
     """One line per problem, e.g. 'processes.0.steps.0.celsius: Input should be less than or equal to 100'."""
-    return "\n".join(f"{'.'.join(str(p) for p in err['loc']) or 'spec'}: {err['msg']}" for err in exc.errors())
+    return "\n".join(
+        f"{'.'.join(str(p) for p in err['loc']) or 'spec'}: {err['msg']}"
+        for err in exc.errors()
+    )

@@ -30,8 +30,10 @@ from .spec import WorkflowSpec
 from .tools import PlanBox, make_tools
 from .validator import Report
 
-MODEL = "claude-sonnet-5-5"           # half the price of Opus 5.5 per token; planning is a simple task
-SYSTEM_PROMPT = resources.files("agent").joinpath("prompts/system_prompt.md").read_text()
+MODEL = "claude-sonnet-5-5"  # half the price of Opus 5.5 per token; planning is a simple task
+SYSTEM_PROMPT = (
+    resources.files("agent").joinpath("prompts/system_prompt.md").read_text()
+)
 
 # If a safety classifier declines a request, the API re-runs it on a fallback model it picks by the kind of
 # decline, inside the same call ("default" routing). Without it a declined request just stops.
@@ -44,18 +46,36 @@ class PlanningError(RuntimeError):
 
 @dataclass
 class PlanResult:
-    spec: WorkflowSpec | None        # None: Claude did not submit (it explains why in `reply`)
-    ready: bool                      # Claude marked the spec ready to run; False: it still wants the person's input
-    report: Report | None            # the validator's findings for the accepted spec (warnings, vials to move)
-    reply: str                       # Claude's final words to the person
-    tool_calls: list = field(default_factory=list)       # (tool name, input) in the order Claude made them
-    submissions: int = 0             # how many times submit_workflow was called (rejected ones included)
-    conversation: list = field(default_factory=list)     # every turn so far, as text: pass it as the next `history`
+    spec: (
+        WorkflowSpec | None
+    )  # None: Claude did not submit (it explains why in `reply`)
+    ready: bool  # Claude marked the spec ready to run; False: it still wants the person's input
+    report: (
+        Report | None
+    )  # the validator's findings for the accepted spec (warnings, vials to move)
+    reply: str  # Claude's final words to the person
+    tool_calls: list = field(
+        default_factory=list
+    )  # (tool name, input) in the order Claude made them
+    submissions: int = (
+        0  # how many times submit_workflow was called (rejected ones included)
+    )
+    conversation: list = field(
+        default_factory=list
+    )  # every turn so far, as text: pass it as the next `history`
 
 
-def plan_workflow(request: str, inventory: Inventory, *, history: list | None = None,
-                  client: anthropic.Anthropic | None = None, model: str = MODEL, effort: str = "high",
-                  max_iterations: int = 12, on_message: Callable | None = None) -> PlanResult:
+def plan_workflow(
+    request: str,
+    inventory: Inventory,
+    *,
+    history: list | None = None,
+    client: anthropic.Anthropic | None = None,
+    model: str = MODEL,
+    effort: str = "high",
+    max_iterations: int = 12,
+    on_message: Callable | None = None,
+) -> PlanResult:
     """Ask Claude to plan `request` against the deck `inventory` reports. `history` is the `conversation` of an
     earlier result, to answer Claude's question or change its plan: `request` is then the person's next words.
 
@@ -70,7 +90,7 @@ def plan_workflow(request: str, inventory: Inventory, *, history: list | None = 
         system=SYSTEM_PROMPT,
         tools=make_tools(inventory, box),
         messages=[*(history or []), {"role": "user", "content": request}],
-        thinking={"type": "adaptive"},            # Claude decides when and how much to think
+        thinking={"type": "adaptive"},  # Claude decides when and how much to think
         output_config={"effort": effort},
         max_iterations=max_iterations,
         betas=[FALLBACK_BETA],
@@ -78,7 +98,7 @@ def plan_workflow(request: str, inventory: Inventory, *, history: list | None = 
     )
 
     calls, final = [], None
-    for message in runner:                        # one message per round trip to the API
+    for message in runner:  # one message per round trip to the API
         calls += [(b.name, b.input) for b in message.content if b.type == "tool_use"]
         if on_message:
             on_message(message)
@@ -88,14 +108,28 @@ def plan_workflow(request: str, inventory: Inventory, *, history: list | None = 
 
     # Check why the last reply ended before trusting it.
     if final.stop_reason == "refusal":
-        raise PlanningError(f"the request was declined: {getattr(final.stop_details, 'explanation', None)}")
+        raise PlanningError(
+            f"the request was declined: {getattr(final.stop_details, 'explanation', None)}"
+        )
     if final.stop_reason == "max_tokens":
         raise PlanningError("the reply was cut off at max_tokens")
     if final.stop_reason == "tool_use":
-        raise PlanningError(f"the agent was still calling tools after {max_iterations} round trips")
+        raise PlanningError(
+            f"the agent was still calling tools after {max_iterations} round trips"
+        )
 
     reply = "\n".join(b.text for b in final.content if b.type == "text").strip()
-    conversation = [*(history or []), {"role": "user", "content": request},
-                    {"role": "assistant", "content": reply or "(no reply)"}]
-    return PlanResult(spec=box.spec, ready=box.ready and box.spec is not None, report=box.report, reply=reply,
-                      tool_calls=calls, submissions=len(box.attempts), conversation=conversation)
+    conversation = [
+        *(history or []),
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": reply or "(no reply)"},
+    ]
+    return PlanResult(
+        spec=box.spec,
+        ready=box.ready and box.spec is not None,
+        report=box.report,
+        reply=reply,
+        tool_calls=calls,
+        submissions=len(box.attempts),
+        conversation=conversation,
+    )

@@ -23,13 +23,16 @@ class Workcell:
     def __init__(self, devices: Devices, deck: Deck):
         self.dev, self.deck = devices, deck
         self.arm = devices.arm
-        self.at: Target | None = None      # last place the arm was sent to
-        self.xy: tuple | None = None       # last commanded position; None when unknown (after an error)
+        self.at: Target | None = None  # last place the arm was sent to
+        self.xy: tuple | None = (
+            None  # last commanded position; None when unknown (after an error)
+        )
         self.z: float | None = None
 
     @classmethod
-    async def connect(cls, host: str, ports: dict | None = None, deck: Deck | None = None,
-                      trace=None) -> "Workcell":
+    async def connect(
+        cls, host: str, ports: dict | None = None, deck: Deck | None = None, trace=None
+    ) -> "Workcell":
         return cls(await Devices(host, ports, trace).connect(), deck or Deck.load())
 
     async def close(self) -> None:
@@ -105,7 +108,9 @@ class Workcell:
                 await self.go(t)
             await self.up()
             if not await self.arm.holding():
-                raise VialLost(f"no vial in the gripper after lifting out of the {t.name}")
+                raise VialLost(
+                    f"no vial in the gripper after lifting out of the {t.name}"
+                )
             return t
         if await self.arm.holding():
             raise OperationError("already holding a vial")
@@ -148,7 +153,12 @@ class Workcell:
 
     async def temperature(self) -> dict:
         current, target, state = await self.dev.heater.read()
-        return {"celsius": current, "target": target, "state": state, "stable": state == "STABLE"}
+        return {
+            "celsius": current,
+            "target": target,
+            "state": state,
+            "stable": state == "STABLE",
+        }
 
     async def heater_off(self) -> None:
         await self.dev.heater.off()

@@ -27,9 +27,17 @@ async def _place_when_asked(runtime: SystemRuntime, execution_id: str) -> None:
     while True:
         for thread in runtime.threads.list(execution_id):
             if thread.status == "AWAITING_MANUAL_PLACE" and thread.id not in done:
-                await runtime.labware.register(thread.labware_template_name, location=thread.waiting_for,
-                                               confirm=True, reason="vial in place")
-                log.info("registered %s at %s", thread.labware_template_name, thread.waiting_for)
+                await runtime.labware.register(
+                    thread.labware_template_name,
+                    location=thread.waiting_for,
+                    confirm=True,
+                    reason="vial in place",
+                )
+                log.info(
+                    "registered %s at %s",
+                    thread.labware_template_name,
+                    thread.waiting_for,
+                )
                 done.add(thread.id)
         await asyncio.sleep(0.1)
 
@@ -39,7 +47,13 @@ async def close_drivers(system) -> None:
     `transporters`, not `devices`). This Orca release does not call drivers' `_shutdown` when the runtime
     stops, and an open connection keeps the controller waiting."""
     for resource in [*system.devices, *system.transporters]:
-        drivers = {id(d): d for d in (resource.live_driver, resource.driver_under(WorkflowRunMode.PURE_SIM))}
+        drivers = {
+            id(d): d
+            for d in (
+                resource.live_driver,
+                resource.driver_under(WorkflowRunMode.PURE_SIM),
+            )
+        }
         for driver in drivers.values():
             shutdown = getattr(driver, "_shutdown", None)
             if shutdown is not None:
@@ -55,7 +69,9 @@ async def run_workflow(build, name: str, on_submitted=None) -> float:
     t0 = time.monotonic()
     placing = None
     try:
-        sub = await runtime.submit(build.system.get_workflow_template(name), mode=WorkflowRunMode.LIVE)
+        sub = await runtime.submit(
+            build.system.get_workflow_template(name), mode=WorkflowRunMode.LIVE
+        )
         placing = asyncio.create_task(_place_when_asked(runtime, sub.execution_id))
         if on_submitted:
             on_submitted(runtime, sub.execution_id)

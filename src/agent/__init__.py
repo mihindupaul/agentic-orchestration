@@ -20,13 +20,20 @@ Needs the `agent` extra (anthropic, pydantic) and API credentials; the tests nee
 """
 
 # Loaded on first use, so `agent.scheduler.core` (Orca- and SDK-free) imports without the agent extra.
-_EXPORTS = {"plan_workflow": "planner", "PlanResult": "planner", "PlanningError": "planner",
-            "WorkflowSpec": "spec", "ControllerInventory": "inventory", "DemoInventory": "inventory"}
+_EXPORTS = {
+    "plan_workflow": "planner",
+    "PlanResult": "planner",
+    "PlanningError": "planner",
+    "WorkflowSpec": "spec",
+    "ControllerInventory": "inventory",
+    "DemoInventory": "inventory",
+}
 __all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str):
     if name in _EXPORTS:
         from importlib import import_module
+
         return getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

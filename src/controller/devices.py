@@ -25,16 +25,34 @@ def _num(v: float) -> str:
 class LineConn:
     """One TCP connection, one request in flight at a time, line-terminated replies."""
 
-    def __init__(self, host: str, port: int, timeout_s: float = 30.0, name: str = "device", trace=None):
-        self.host, self.port, self.timeout_s, self.name, self.trace = host, port, timeout_s, name, trace
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        timeout_s: float = 30.0,
+        name: str = "device",
+        trace=None,
+    ):
+        self.host, self.port, self.timeout_s, self.name, self.trace = (
+            host,
+            port,
+            timeout_s,
+            name,
+            trace,
+        )
         self._r = self._w = None
         self._lock = asyncio.Lock()
 
     async def open(self) -> None:
         try:
-            self._r, self._w = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), 10.0)
+            self._r, self._w = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port), 10.0
+            )
         except (OSError, asyncio.TimeoutError) as exc:
-            raise DeviceError(f"{self.name}: cannot connect to {self.host}:{self.port} ({exc})", "connect")
+            raise DeviceError(
+                f"{self.name}: cannot connect to {self.host}:{self.port} ({exc})",
+                "connect",
+            )
 
     @property
     def is_open(self) -> bool:
@@ -47,13 +65,17 @@ class LineConn:
             try:
                 self._w.write((text + "\n").encode())
                 await self._w.drain()
-                line = await asyncio.wait_for(self._r.readline(), timeout_s or self.timeout_s)
+                line = await asyncio.wait_for(
+                    self._r.readline(), timeout_s or self.timeout_s
+                )
             except asyncio.TimeoutError:
-                await self.close()      # a late reply would desynchronise the stream
+                await self.close()  # a late reply would desynchronise the stream
                 raise DeviceTimeout(f"{self.name}: no reply to {text!r}")
             except (ConnectionError, OSError) as exc:
                 await self.close()
-                raise DeviceTimeout(f"{self.name}: connection lost during {text!r} ({exc})")
+                raise DeviceTimeout(
+                    f"{self.name}: connection lost during {text!r} ({exc})"
+                )
         if not line:
             await self.close()
             raise DeviceTimeout(f"{self.name}: connection closed during {text!r}")
@@ -75,7 +97,14 @@ class LineConn:
 class ArmClient:
     """DOBOT-style command set. Motion is queued by the arm; `sync()` waits for it to finish."""
 
-    def __init__(self, host: str, dashboard_port: int, motion_port: int, timeout_s: float = 60.0, trace=None):
+    def __init__(
+        self,
+        host: str,
+        dashboard_port: int,
+        motion_port: int,
+        timeout_s: float = 60.0,
+        trace=None,
+    ):
         self.dash = LineConn(host, dashboard_port, timeout_s, "dashboard", trace)
         self.motion = LineConn(host, motion_port, timeout_s, "motion", trace)
 
@@ -91,7 +120,9 @@ class ArmClient:
         raw = await conn.ask(text)
         m = _ARM_REPLY.match(raw)
         if not m:
-            raise DeviceError(f"arm: unparseable reply {raw!r} to {text!r}", "bad_reply")
+            raise DeviceError(
+                f"arm: unparseable reply {raw!r} to {text!r}", "bad_reply"
+            )
         return int(m.group(1)), m.group(2)
 
     async def _ok(self, conn: LineConn, text: str) -> str:
@@ -119,7 +150,9 @@ class ArmClient:
         return int(await self._ok(self.dash, "RobotMode()"))
 
     async def pose(self) -> tuple:
-        return tuple(float(v) for v in (await self._ok(self.dash, "GetPose()")).split(","))
+        return tuple(
+            float(v) for v in (await self._ok(self.dash, "GetPose()")).split(",")
+        )
 
     async def error_id(self) -> int:
         return int(await self._ok(self.dash, "GetErrorID()"))
@@ -248,8 +281,14 @@ class SimAdmin:
         return resp
 
 
-DEFAULT_PORTS = {"arm_dashboard": 29999, "arm_motion": 30003, "balance": 5001, "scanner": 5002, "heater": 5003,
-                 "admin": 9000}
+DEFAULT_PORTS = {
+    "arm_dashboard": 29999,
+    "arm_motion": 30003,
+    "balance": 5001,
+    "scanner": 5002,
+    "heater": 5003,
+    "admin": 9000,
+}
 
 
 class Devices:
@@ -261,12 +300,19 @@ class Devices:
         self.balance = BalanceClient(host, p["balance"], trace=trace)
         self.scanner = ScannerClient(host, p["scanner"], trace=trace)
         self.heater = HeaterClient(host, p["heater"], trace=trace)
-        self.admin = SimAdmin(host, p["admin"]) if p.get("admin") is not None else None   # never traced
+        self.admin = (
+            SimAdmin(host, p["admin"]) if p.get("admin") is not None else None
+        )  # never traced
 
     def lines(self) -> dict:
         """Raw line connections by name, for sending a command exactly as typed."""
-        out = {"dashboard": self.arm.dash, "motion": self.arm.motion, "balance": self.balance.conn,
-               "scanner": self.scanner.conn, "heater": self.heater.conn}
+        out = {
+            "dashboard": self.arm.dash,
+            "motion": self.arm.motion,
+            "balance": self.balance.conn,
+            "scanner": self.scanner.conn,
+            "heater": self.heater.conn,
+        }
         if self.admin is not None:
             out["admin"] = self.admin.conn
         return out

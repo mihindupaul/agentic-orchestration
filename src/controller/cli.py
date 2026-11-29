@@ -56,7 +56,7 @@ class WorkcellShell(cmd.Cmd):
             return super().onecmd(line)
         except (ControllerError, ValueError, KeyError, IndexError) as exc:
             print(_style(f"error: {exc}", "1;31"))
-            self.cell.forget_position()      # the arm may have stopped anywhere: lift first on the next move
+            self.cell.forget_position()  # the arm may have stopped anywhere: lift first on the next move
         except OSError as exc:
             print(_style(f"connection error: {exc}", "1;31"))
         return False
@@ -67,13 +67,15 @@ class WorkcellShell(cmd.Cmd):
     def default(self, line: str) -> None:
         print(f"unknown command {line.split()[0]!r}; type help")
 
-    GROUPS = [("Arm", ["enable", "disable", "speed", "clear", "estop"]),
-              ("Motion", ["move", "down", "up", "grip", "release"]),
-              ("Vials", ["pick", "place"]),
-              ("Instruments", ["scan", "weigh", "tare", "heat", "temp", "heater", "status"]),
-              ("Raw device access", ["raw"]),
-              ("Simulator setup", ["rack", "load", "unload", "fault"]),
-              ("Scripting", ["run", "wait", "quit"])]
+    GROUPS = [
+        ("Arm", ["enable", "disable", "speed", "clear", "estop"]),
+        ("Motion", ["move", "down", "up", "grip", "release"]),
+        ("Vials", ["pick", "place"]),
+        ("Instruments", ["scan", "weigh", "tare", "heat", "temp", "heater", "status"]),
+        ("Raw device access", ["raw"]),
+        ("Simulator setup", ["rack", "load", "unload", "fault"]),
+        ("Scripting", ["run", "wait", "quit"]),
+    ]
 
     def do_help(self, arg):
         """help [command]      List commands, or explain one."""
@@ -122,9 +124,12 @@ class WorkcellShell(cmd.Cmd):
     # ----------------------------------------------------------------- motion
     def do_move(self, arg):
         """move <where>        Travel at safe height to: scanner | heater | balance | home | <bay> <well> | <x> <y>
-                    e.g.  move scanner     move 3 A1     move 0 300"""
+        e.g.  move scanner     move 3 A1     move 0 300"""
         t = self.do(self.cell.go(shlex.split(arg)))
-        self.say(f"at {t.name}" + (f" ({t.xy[0]:g}, {t.xy[1]:g})" if t.kind == "well" else ""))
+        self.say(
+            f"at {t.name}"
+            + (f" ({t.xy[0]:g}, {t.xy[1]:g})" if t.kind == "well" else "")
+        )
 
     def do_down(self, _):
         """down                Lower to work height here."""
@@ -138,7 +143,11 @@ class WorkcellShell(cmd.Cmd):
 
     def do_grip(self, _):
         """grip                Close the gripper and report whether it holds a vial."""
-        self.say("holding a vial" if self.do(self.cell.grip()) else "gripper closed on nothing")
+        self.say(
+            "holding a vial"
+            if self.do(self.cell.grip())
+            else "gripper closed on nothing"
+        )
 
     def do_release(self, _):
         """release             Open the gripper."""
@@ -148,15 +157,21 @@ class WorkcellShell(cmd.Cmd):
     # ---------------------------------------------------------- vial handling
     def do_pick(self, arg):
         """pick <bay> <well>   Fetch a vial: move, open, lower, grip, check, raise.   e.g. pick 3 A1
-pick scanner|balance|heater  Take the vial back out of that station."""
+        pick scanner|balance|heater  Take the vial back out of that station."""
         t = self.do(self.cell.pick(shlex.split(arg)))
-        self.say(f"vial lifted out of the {t.name}" if t.docks else f"picked vial from {t.name}")
+        self.say(
+            f"vial lifted out of the {t.name}"
+            if t.docks
+            else f"picked vial from {t.name}"
+        )
 
     def do_place(self, arg):
         """place <bay> <well>  Put the held vial into a rack well.   e.g. place 3 A1
-place scanner|balance|heater  Set the vial down in that station and let go (the arm is free meanwhile)."""
+        place scanner|balance|heater  Set the vial down in that station and let go (the arm is free meanwhile)."""
         t = self.do(self.cell.place(shlex.split(arg)))
-        self.say(f"vial docked in the {t.name}" if t.docks else f"placed vial at {t.name}")
+        self.say(
+            f"vial docked in the {t.name}" if t.docks else f"placed vial at {t.name}"
+        )
 
     # ------------------------------------------------------------ instruments
     def do_scan(self, _):
@@ -194,31 +209,48 @@ place scanner|balance|heater  Set the vial down in that station and let go (the 
     def do_status(self, _):
         """status              Arm mode, pose and gripper, plus each instrument's state."""
         arm, dev = self.cell.arm, self.cell.dev
-        for coro in (arm.mode(), arm.pose(), arm.holding(), dev.scanner.status(), dev.heater.status(),
-                     dev.balance.status()):
+        for coro in (
+            arm.mode(),
+            arm.pose(),
+            arm.holding(),
+            dev.scanner.status(),
+            dev.heater.status(),
+            dev.balance.status(),
+        ):
             self.do(coro)
 
     # --------------------------------------------------------------- raw access
     def do_raw(self, arg):
         """raw <device> <text> Send one line exactly as typed, e.g. raw arm MovL(0,300,100,0)
-Devices: dashboard, motion (alias arm), balance, scanner, heater, admin.
-e.g.  raw arm GetPose()     raw balance SI     raw scanner STATUS     raw admin {"cmd":"state"}"""
+        Devices: dashboard, motion (alias arm), balance, scanner, heater, admin.
+        e.g.  raw arm GetPose()     raw balance SI     raw scanner STATUS     raw admin {"cmd":"state"}"""
         device, _, text = arg.strip().partition(" ")
         device = {"arm": "motion"}.get(device, device)
         lines = self.cell.dev.lines()
         if device not in lines or not text:
-            raise ValueError("usage: raw <device> <text>; devices: " + ", ".join(list(lines) + ["arm"]))
+            raise ValueError(
+                "usage: raw <device> <text>; devices: "
+                + ", ".join(list(lines) + ["arm"])
+            )
         reply = self.do(lines[device].ask(text))
-        if device == "admin":          # the admin port is not traced: show its reply here
+        if device == "admin":  # the admin port is not traced: show its reply here
             echo("admin", text, reply)
 
     # ------------------------------------------------- simulator setup (admin)
     def do_rack(self, arg):
         """rack <bay>          Show which wells of a bay hold vials (simulator only)."""
         info = self.admin(cmd="rack_map", slot=int(arg))
-        wells = sorted(info["occupied"], key=lambda w: (int(w[1:]), w[0]))     # column by column, like the arm walks
-        self.say(f"bay {arg}: {info['barcode'] or 'no rack'}, {len(wells)} vials"
-                 + (f" ({', '.join(wells[:12])}{' ...' if len(wells) > 12 else ''})" if wells else ""))
+        wells = sorted(
+            info["occupied"], key=lambda w: (int(w[1:]), w[0])
+        )  # column by column, like the arm walks
+        self.say(
+            f"bay {arg}: {info['barcode'] or 'no rack'}, {len(wells)} vials"
+            + (
+                f" ({', '.join(wells[:12])}{' ...' if len(wells) > 12 else ''})"
+                if wells
+                else ""
+            )
+        )
 
     def do_load(self, arg):
         """load <bay> [full|empty|A1,B2,...]   Put a rack in a bay (simulator only).   e.g. load 4 A1,A2,A3"""
@@ -236,13 +268,15 @@ e.g.  raw arm GetPose()     raw balance SI     raw scanner STATUS     raw admin 
 
     def do_fault(self, arg):
         """fault <name> [count]  Make the next operation(s) fail (simulator only). `fault` alone lists names.
-e.g.  fault scanner_noread     fault heater_timeout     fault heater_overshoot     fault gripper_miss 2"""
+        e.g.  fault scanner_noread     fault heater_timeout     fault heater_overshoot     fault gripper_miss 2"""
         args = shlex.split(arg)
         if not args:
             for name, what in self.admin(cmd="faults")["faults"].items():
                 print(f"   {name:<18} {what}")
             return
-        self.admin(cmd="inject", fault=args[0], count=int(args[1]) if len(args) > 1 else 1)
+        self.admin(
+            cmd="inject", fault=args[0], count=int(args[1]) if len(args) > 1 else 1
+        )
         self.say(f"armed fault {args[0]}")
 
     # ------------------------------------------------------------------- misc
@@ -269,14 +303,24 @@ e.g.  fault scanner_noread     fault heater_timeout     fault heater_overshoot  
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Command the workcell from the terminal.")
-    ap.add_argument("--host", default="127.0.0.1", help="simulator address, e.g. the ROS2 VM")
-    ap.add_argument("--deck", help="deck file (default: src/controller/decks/workcell.json)")
-    ap.add_argument("-c", dest="commands", help="semicolon-separated commands to run, then exit")
-    ap.add_argument("script", nargs="*", help="`run <file>` or any single command, then exit")
+    ap.add_argument(
+        "--host", default="127.0.0.1", help="simulator address, e.g. the ROS2 VM"
+    )
+    ap.add_argument(
+        "--deck", help="deck file (default: src/controller/decks/workcell.json)"
+    )
+    ap.add_argument(
+        "-c", dest="commands", help="semicolon-separated commands to run, then exit"
+    )
+    ap.add_argument(
+        "script", nargs="*", help="`run <file>` or any single command, then exit"
+    )
     args = ap.parse_args()
 
     loop = asyncio.new_event_loop()
-    cell = loop.run_until_complete(Workcell.connect(args.host, deck=Deck.load(args.deck), trace=echo))
+    cell = loop.run_until_complete(
+        Workcell.connect(args.host, deck=Deck.load(args.deck), trace=echo)
+    )
     shell = WorkcellShell(cell, loop)
     try:
         if args.commands:

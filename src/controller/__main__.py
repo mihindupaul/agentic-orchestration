@@ -1,10 +1,10 @@
 """controller: run the controller service, or send it one request.
 
-  python -m controller serve  [--sim-host H] [--deck FILE] [--api-port 8700]
-  python -m controller status
-  python -m controller do pick 3 A1        python -m controller do place scanner
-  python -m controller do scan             python -m controller do heat 60
-  python -m controller do temperature      python -m controller do heater_off
+python -m controller serve  [--sim-host H] [--deck FILE] [--api-port 8700]
+python -m controller status
+python -m controller do pick 3 A1        python -m controller do place scanner
+python -m controller do scan             python -m controller do heat 60
+python -m controller do temperature      python -m controller do heater_off
 """
 
 from __future__ import annotations
@@ -22,7 +22,10 @@ from .errors import ControllerError
 async def _serve(a) -> None:
     ctl = await Controller(a.sim_host, deck=Deck.load(a.deck)).start()
     server = await serve(ctl, a.api_host, a.api_port)
-    print(f"the controller API on {a.api_host}:{a.api_port}, devices on {a.sim_host}", flush=True)
+    print(
+        f"the controller API on {a.api_host}:{a.api_port}, devices on {a.sim_host}",
+        flush=True,
+    )
     async with server:
         await server.serve_forever()
 

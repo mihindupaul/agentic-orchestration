@@ -21,10 +21,30 @@ import os
 from dataclasses import dataclass
 
 from controller.api import ControllerClient
-from controller.errors import (ArmFault, ControllerBusy, ControllerFault, DeviceError, DeviceTimeout, GripperEmpty,
-                            InvalidRequest, OperationError, ControllerError, VialLost)
+from controller.errors import (
+    ArmFault,
+    ControllerBusy,
+    ControllerFault,
+    DeviceError,
+    DeviceTimeout,
+    GripperEmpty,
+    InvalidRequest,
+    OperationError,
+    ControllerError,
+    VialLost,
+)
 
-ACTIONS = ("pick", "place", "home", "scan", "weigh", "tare", "heat", "temperature", "heater_off")
+ACTIONS = (
+    "pick",
+    "place",
+    "home",
+    "scan",
+    "weigh",
+    "tare",
+    "heat",
+    "temperature",
+    "heater_off",
+)
 
 
 class CoreRefused(RuntimeError):
@@ -56,8 +76,10 @@ class ControllerConfig:
     def from_env(cls) -> "ControllerConfig":
         """The controller's address from the environment (CONTROLLER_HOST / CONTROLLER_PORT), so a site needs
         no code change."""
-        return cls(ctl_host=os.environ.get("CONTROLLER_HOST", "127.0.0.1"),
-                   ctl_port=int(os.environ.get("CONTROLLER_PORT", "8700")))
+        return cls(
+            ctl_host=os.environ.get("CONTROLLER_HOST", "127.0.0.1"),
+            ctl_port=int(os.environ.get("CONTROLLER_PORT", "8700")),
+        )
 
 
 class CellCore:
@@ -74,7 +96,9 @@ class CellCore:
             try:
                 await self.ctl.open()
             except OSError as exc:
-                raise CoreRefused(f"controller not reachable at {self.cfg.ctl_host}:{self.cfg.ctl_port}: {exc}")
+                raise CoreRefused(
+                    f"controller not reachable at {self.cfg.ctl_host}:{self.cfg.ctl_port}: {exc}"
+                )
 
     async def close(self) -> None:
         await self.ctl.close()
@@ -97,7 +121,12 @@ class CellCore:
             raise CoreFailed(f"{action}: {type(exc).__name__}: {exc}")
         except (InvalidRequest, OperationError) as exc:
             raise CoreRejected(f"{action}: {exc}")
-        except (DeviceTimeout, ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
+        except (
+            DeviceTimeout,
+            ConnectionError,
+            OSError,
+            asyncio.IncompleteReadError,
+        ) as exc:
             raise CoreUnknown(f"{action} was sent but its outcome is unknown: {exc}")
         except ControllerError as exc:
             raise CoreFailed(f"{action}: {exc}")
@@ -118,7 +147,9 @@ class CellCore:
                 return {"where": {"station": p["station"]}}
             if "bay" in p and "well" in p:
                 return {"where": {"bay": int(p["bay"]), "well": p["well"]}}
-            raise CoreRejected(f"{action} needs `where`, `station`, or a `bay` and a `well`")
+            raise CoreRejected(
+                f"{action} needs `where`, `station`, or a `bay` and a `well`"
+            )
         if action == "heat":
             if "celsius" not in p:
                 raise CoreRejected("heat needs `celsius`")

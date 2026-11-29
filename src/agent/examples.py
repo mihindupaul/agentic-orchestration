@@ -10,15 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-FOLDER = Path(__file__).resolve().parents[2] / "examples" / "agent_requests"      # <repo>/examples/agent_requests
+FOLDER = (
+    Path(__file__).resolve().parents[2] / "examples" / "agent_requests"
+)  # <repo>/examples/agent_requests
 
 
 @dataclass
 class Example:
-    name: str            # file name without .txt, e.g. "03_rules_weight_and_code"
-    request: str         # what is sent to Claude
-    expect_plan: bool    # True: a spec should come back; False: an explanation or a question
-    notes: str           # the other # lines
+    name: str  # file name without .txt, e.g. "03_rules_weight_and_code"
+    request: str  # what is sent to Claude
+    expect_plan: (
+        bool  # True: a spec should come back; False: an explanation or a question
+    )
+    notes: str  # the other # lines
 
 
 def parse(name: str, text: str) -> Example:
@@ -33,7 +37,9 @@ def parse(name: str, text: str) -> Example:
         elif line.strip():
             request.append(line.strip())
     if expect not in ("plan", "no plan"):
-        raise ValueError(f"{name}: needs a line '# expect: plan' or '# expect: no plan'")
+        raise ValueError(
+            f"{name}: needs a line '# expect: plan' or '# expect: no plan'"
+        )
     if not request:
         raise ValueError(f"{name}: has no request")
     return Example(name, " ".join(request), expect == "plan", "\n".join(notes))
@@ -48,8 +54,13 @@ def find(key: str, folder: Path = FOLDER) -> Example:
     path = Path(key)
     if path.suffix == ".txt" and path.is_file():
         return parse(path.stem, path.read_text())
-    matches = [e for e in all_examples(folder)
-               if e.name == key or e.name.startswith(key) or (key.isdigit() and e.name.split("_")[0] == f"{int(key):02d}")]
+    matches = [
+        e
+        for e in all_examples(folder)
+        if e.name == key
+        or e.name.startswith(key)
+        or (key.isdigit() and e.name.split("_")[0] == f"{int(key):02d}")
+    ]
     if len(matches) != 1:
         raise LookupError(f"no single example matches {key!r} ({len(matches)} found)")
     return matches[0]

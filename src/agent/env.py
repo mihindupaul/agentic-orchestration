@@ -13,7 +13,10 @@ from pathlib import Path
 
 def load_env(start: Path | None = None) -> Path | None:
     """Load the nearest `.env` at or above `start` (default: the current directory). Returns its path."""
-    for folder in [(start or Path.cwd()).resolve(), *(start or Path.cwd()).resolve().parents]:
+    for folder in [
+        (start or Path.cwd()).resolve(),
+        *(start or Path.cwd()).resolve().parents,
+    ]:
         path = folder / ".env"
         if path.is_file():
             for line in path.read_text().splitlines():

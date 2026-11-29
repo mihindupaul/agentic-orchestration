@@ -25,7 +25,9 @@ async def handle(ctl: Controller, req: dict) -> dict:
     if cmd == "status":
         return {"status": ctl.status()}
     if cmd in OPERATIONS:
-        return await ctl.run(cmd, **{k: v for k, v in req.items() if k not in ("id", "cmd")})
+        return await ctl.run(
+            cmd, **{k: v for k, v in req.items() if k not in ("id", "cmd")}
+        )
     if cmd == "clear_fault":
         await ctl.clear_fault()
         return {}
@@ -37,8 +39,12 @@ async def handle(ctl: Controller, req: dict) -> dict:
     raise ControllerError(f"unknown command {cmd!r}")
 
 
-async def serve(ctl: Controller, host: str = "127.0.0.1", port: int = 8700) -> asyncio.AbstractServer:
-    async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def serve(
+    ctl: Controller, host: str = "127.0.0.1", port: int = 8700
+) -> asyncio.AbstractServer:
+    async def client(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
         try:
             while line := await reader.readline():
                 rid = None
@@ -49,7 +55,11 @@ async def serve(ctl: Controller, host: str = "127.0.0.1", port: int = 8700) -> a
                 except asyncio.TimeoutError:
                     out = {"ok": False, "error": "timeout", "type": "Timeout"}
                 except (ControllerError, ValueError) as exc:
-                    out = {"ok": False, "error": str(exc) or repr(exc), "type": type(exc).__name__}
+                    out = {
+                        "ok": False,
+                        "error": str(exc) or repr(exc),
+                        "type": type(exc).__name__,
+                    }
                 out["id"] = rid
                 writer.write((json.dumps(out) + "\n").encode())
                 await writer.drain()
@@ -85,7 +95,9 @@ class ControllerClient:
     async def call(self, cmd: str, **kw) -> dict:
         async with self._lock:
             self._n += 1
-            self._w.write((json.dumps({"id": self._n, "cmd": cmd, **kw}) + "\n").encode())
+            self._w.write(
+                (json.dumps({"id": self._n, "cmd": cmd, **kw}) + "\n").encode()
+            )
             await self._w.drain()
             line = await self._r.readline()
         if not line:
@@ -93,5 +105,6 @@ class ControllerClient:
         out = json.loads(line)
         if not out.get("ok"):
             from .errors import ERRORS_BY_NAME
+
             raise ERRORS_BY_NAME.get(out.get("type"), ControllerError)(out.get("error"))
         return out
