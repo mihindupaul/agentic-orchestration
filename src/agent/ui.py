@@ -12,8 +12,9 @@ Two steps, one page each, with a step bar on top:
   2 Run       asks for approval, checks the deck once more, then compiles the plan and runs it through Orca and
               the controller; shown: Orca's phase for the run, every vial's status, and a feed of what Orca
               does. Stop is Orca's operator stop (pause, then a confirmed abort); the heater is switched off
-  ⚙         the controller's host and port, and the demo deck; the pill next to it shows whether the
-            controller answers (checked every few seconds)
+  ⚙         your Anthropic API key (kept on this computer with Qt's QSettings), the controller's host and
+            port, and the demo deck; the pill next to it shows whether the controller answers (checked every
+            few seconds)
 
 Planning and running each happen in a QThread of their own, so the window stays responsive: the planner waits
 on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt signals.
@@ -30,7 +31,8 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
+import anthropic
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
@@ -60,7 +62,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .env import load_env
 from .examples import all_examples
 from .inventory import ControllerInventory, DemoInventory
 from .planner import PlanningError, plan_workflow
@@ -87,9 +88,12 @@ class PlanWorker(QThread):
     planned = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, request: str, inventory, history: list | None = None):
+    def __init__(
+        self, request: str, inventory, history: list | None = None, api_key: str = ""
+    ):
         super().__init__()
         self.request, self.inventory, self.history = request, inventory, history
+        self.api_key = api_key
 
     def run(self) -> None:
         def show(message) -> None:
@@ -100,14 +104,20 @@ class PlanWorker(QThread):
         try:
             self.planned.emit(
                 plan_workflow(
-                    self.request, self.inventory, history=self.history, on_message=show
+                    self.request,
+                    self.inventory,
+                    history=self.history,
+                    on_message=show,
+                    client=anthropic.Anthropic(api_key=self.api_key)
+                    if self.api_key
+                    else None,
                 )
             )
         except PlanningError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:  # network, credentials, controller not reachable ...
             self.failed.emit(
-                f"{type(exc).__name__}: {exc}. Did you set ANTHROPIC_API_KEY in .env ?"
+                f"{type(exc).__name__}: {exc}. Is the Anthropic API key under ⚙ right?"
             )
 
 
@@ -252,11 +262,19 @@ class StepBar(QWidget):
 
 
 class SettingsDialog(QDialog):
-    """The gear's dialog: where the controller is, and whether to plan against the demo deck instead."""
+    """The gear's dialog: the Anthropic API key, where the controller is, and whether to plan against the demo
+    deck instead. The key is kept with QSettings (this user, this computer; never in the repository)."""
 
-    def __init__(self, parent=None):
+    KEY = "anthropic_api_key"
+
+    def __init__(self, store: QSettings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Controller")
+        self.setWindowTitle("Settings")
+        self.store = store
+        self.api_key = QLineEdit(
+            echoMode=QLineEdit.Password, placeholderText="sk-ant-..."
+        )
+        self.api_key.setText(self.saved_key())
         self.host = QLineEdit(os.environ.get("CONTROLLER_HOST", "127.0.0.1"))
         self.port = QSpinBox(
             minimum=1,
@@ -268,8 +286,9 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form = QFormLayout(self)
-        form.addRow("Host", self.host)
-        form.addRow("Port", self.port)
+        form.addRow("Anthropic API key", self.api_key)
+        form.addRow("Controller host", self.host)
+        form.addRow("Controller port", self.port)
         form.addRow(self.demo_deck)
         form.addRow(buttons)
 
@@ -280,6 +299,22 @@ class SettingsDialog(QDialog):
         self.host.setText(host)
         self.port.setValue(port)
         self.demo_deck.setChecked(demo)
+
+    def saved_key(self) -> str:
+        return str(self.store.value(self.KEY, "") or "")
+
+    def save_key(self) -> None:
+        """Keep what the key field holds; an empty field forgets the key."""
+        key = self.api_key.text().strip()
+        if key:
+            self.store.setValue(self.KEY, key)
+        else:
+            self.store.remove(self.KEY)
+        self.store.sync()
+
+    def key(self) -> str:
+        """The saved key, else ANTHROPIC_API_KEY from the environment (a key exported in the shell still works)."""
+        return self.saved_key() or os.environ.get("ANTHROPIC_API_KEY", "")
 
 
 class ConnectionCheck(QObject):
@@ -370,7 +405,7 @@ class Feed(QObject, logging.Handler):
 
 # ------------------------------------------------------------------------------------------- window
 class Window(QMainWindow):
-    def __init__(self):
+    def __init__(self, store: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(760, 900)
@@ -417,7 +452,9 @@ class Window(QMainWindow):
         buttons_row.addStretch()
         buttons_row.addWidget(self.send_button)
         # where the controller is and the demo deck: behind the gear in the header
-        self.settings = SettingsDialog(self)
+        self.settings = SettingsDialog(
+            store or QSettings("agentic-orchestration", "agent"), self
+        )
         self.demo_deck = self.settings.demo_deck
         describe_page = self._page(self.reply, self.message, buttons_row)
         describe_page.layout().setStretch(0, 1)  # extra height goes to the conversation
@@ -463,7 +500,7 @@ class Window(QMainWindow):
         # on top: the step bar on the left; top right: whether the controller answers, and the gear for its settings
         self.connection = QLabel()
         self.gear = ClickableLabel(
-            "⚙", toolTip="Controller and demo deck"
+            "⚙", toolTip="API key, controller and demo deck"
         )  # just the symbol, no button frame
         self.gear.clicked.connect(self.open_settings)
         self.gear.setStyleSheet("font-size: 20pt")
@@ -588,7 +625,9 @@ class Window(QMainWindow):
         before = self.settings.values()
         if self.show_centered(self.settings) != QDialog.Accepted:
             self.settings.set_values(*before)  # Cancel: nothing changes
+            self.settings.api_key.setText(self.settings.saved_key())
             return
+        self.settings.save_key()
         if self.settings.values() != before:
             self.check_connection()
 
@@ -693,12 +732,29 @@ class Window(QMainWindow):
     def _ask(self, text: str) -> None:
         self.result = self.report = None
         self.activity.append(("you", text))
+        if (
+            not self.settings.key()
+        ):  # no key: say where it goes, without calling the API
+            self.activity.append(
+                (
+                    "failed",
+                    "No Anthropic API key: add yours under ⚙ (top right), then send again.",
+                )
+            )
+            self._show_conversation()
+            self.set_state("no Anthropic API key: add it under ⚙")
+            return
         self._show_conversation(planning=True)
         self._chat_buttons(False)
         self.set_state("planning")
         self.pages.setCurrentIndex(DESCRIBE)  # the conversation is where planning shows
         self.update_steps()
-        self.planner = PlanWorker(text, self._inventory(), history=self.conversation)
+        self.planner = PlanWorker(
+            text,
+            self._inventory(),
+            history=self.conversation,
+            api_key=self.settings.key(),
+        )
         self.planner.tool_call.connect(self.tool_called)
         self.planner.planned.connect(self.planned)
         self.planner.failed.connect(self.planning_failed)
@@ -1105,7 +1161,6 @@ def _num(value, digits: int) -> str:
 
 
 def main() -> None:
-    load_env()  # ANTHROPIC_API_KEY from .env
     logging.getLogger("orca").setLevel(logging.INFO)
     app = QApplication(sys.argv)
     window = Window()

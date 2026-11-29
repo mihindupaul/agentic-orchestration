@@ -26,11 +26,12 @@ Needs [Docker](https://docs.docker.com/get-docker/) (running), [uv](https://docs
 ```
 git clone https://github.com/mihindupaul/agentic-orchestration.git && cd agentic-orchestration
 make orca-install                          # Orca, the controller, the agent and its window
-echo "ANTHROPIC_API_KEY=sk-ant-..." > .env # your key (git ignores .env)
 make sim-up sim-view                       # simulator + 3D view in your browser (first build: a few minutes)
 make ctl                                   # the controller; leave it running, and in a second terminal:
-make agent-ui                              # pick an example, Send, then Run on the cell
+make agent-ui                              # your API key under ⚙, then pick an example and Run on the cell
 ```
+The window keeps the key on your computer (Qt's settings, outside the repository); a key exported as
+`ANTHROPIC_API_KEY` works too.
 Between demo runs, `make sim-reset` puts the demo deck back (full racks in bays 3 and 2, an empty one in bay 8) in
 under a second.
 More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) explains the agent;

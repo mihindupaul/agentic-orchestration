@@ -41,7 +41,8 @@ until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well ->
   another simulator (a VM).
 - `make ctl` runs the controller service (`CTL_PORT`, default 8700); `make agent-ui` opens the agent's window;
   `make cli` is the device shell (not while `make ctl` runs: one owner of the hardware).
-- The agent needs `ANTHROPIC_API_KEY` in `.env` (copy `.env.example`; git ignores `.env`).
+- The agent's API key is set in the window under ⚙ and kept with Qt's `QSettings` (outside the repo); an
+  exported `ANTHROPIC_API_KEY` is the fallback. Tests give the window a `QSettings` file of their own.
 - After changing Python code, run `ruff format` with its default settings on the files you changed, not the
   whole tree (`ruff format <files>`). No linter is configured.
 
@@ -79,7 +80,7 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - Python >= 3.10; stdlib only for the simulator and the controller. Time-dependent tests use
   `Timing(time_scale=5000)`.
 - Every geometry or protocol guess is listed in `docs/assumptions.md`; add yours there.
-- Secrets stay in `.env`; never print or commit an API key.
+- Secrets stay out of the repository (the key lives in the user's Qt settings); never print or commit an API key.
 
 ## Git
 Normal commits on `main` or a branch; no force-push or history rewrites. Ideas not yet planned: "Possible

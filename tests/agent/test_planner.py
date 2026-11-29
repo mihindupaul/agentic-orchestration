@@ -236,25 +236,6 @@ def test_a_reply_that_did_not_end_normally_is_an_error(stop, message):
         )
 
 
-def test_env_file_fills_the_environment_but_never_overrides_it(tmp_path, monkeypatch):
-    from agent.env import load_env
-
-    (tmp_path / ".env").write_text(
-        "# comment\nAGENT_TEST_A=from-file\nAGENT_TEST_B='quoted'\n"
-    )
-    (tmp_path / "sub").mkdir()
-    monkeypatch.delenv("AGENT_TEST_A", raising=False)
-    monkeypatch.setenv("AGENT_TEST_B", "from-shell")
-    assert load_env(tmp_path / "sub") == tmp_path / ".env"  # found in a parent folder
-    import os
-
-    assert (
-        os.environ["AGENT_TEST_A"] == "from-file"
-        and os.environ["AGENT_TEST_B"] == "from-shell"
-    )
-    monkeypatch.delenv("AGENT_TEST_A")
-
-
 # ------------------------------------------------------------------------------------------- rules
 RULED_HEAT = {
     "op": "heat",

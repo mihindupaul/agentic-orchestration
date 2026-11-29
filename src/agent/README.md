@@ -116,11 +116,10 @@ or still `tool_use` after the iteration limit are errors, not plans.
 
 ```
 make orca-install                     # .venv-orca with Orca, the agent and the window (PySide6)
-cp .env.example .env                  # then put your ANTHROPIC_API_KEY in .env (git ignores it)
 make sim-up   # or the VM: ros2/vm/deploy.sh
 make ctl      # the controller service (SIM_HOST=192.168.64.4 for the VM)
 
-make agent-ui # the window (or .venv-orca/bin/python -m agent.ui)
+make agent-ui # the window (or .venv-orca/bin/python -m agent.ui); your Anthropic API key goes under ⚙
 ```
 
 **The window** has two steps, one page each, with a step bar on top (**1 Describe › 2 Run**):
@@ -141,8 +140,11 @@ make agent-ui # the window (or .venv-orca/bin/python -m agent.ui)
    plan that no longer fits is refused with the reason. **Stop** uses Orca's operator stop and switches the heater
    off; a vial in an instrument or the gripper at that moment stays there.
 
-The **⚙** at the top right sets the controller's host and port and **Demo deck** (plan without the controller;
-such a plan can be reviewed but not run). The pill next to it shows every few seconds whether the controller
+The **⚙** at the top right sets your **Anthropic API key**, the controller's host and port, and **Demo deck**
+(plan without the controller; such a plan can be reviewed but not run). The key is kept with Qt's `QSettings`:
+for this user on this computer, in plain text in the system's settings store (on macOS a preferences file in
+`~/Library/Preferences`), never in the repository. Clearing the field forgets it. Without a saved key the
+window uses `ANTHROPIC_API_KEY` from the environment, and with neither, Send says where to put one. The pill next to it shows every few seconds whether the controller
 answers: green connected, amber with a fault latched, red not connected, grey demo deck.
 
 **Example requests** live as text files in [`examples/agent_requests/`](../../examples/agent_requests/):

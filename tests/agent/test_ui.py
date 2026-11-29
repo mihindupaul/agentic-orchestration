@@ -15,14 +15,26 @@ from PySide6.QtWidgets import QApplication, QLabel, QTextBrowser  # noqa: E402
 
 from agent.inventory import DemoInventory  # noqa: E402
 from agent.spec import WorkflowSpec  # noqa: E402
+from agent.ui import PlanWorker as RealPlanWorker  # noqa: E402  (no_api replaces ui.PlanWorker)
 from agent.ui import Window  # noqa: E402
 from agent.validator import validate  # noqa: E402
 
 
+def _store(path):
+    """Settings in a file of the test's own, never the person's real ones."""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(path), QSettings.IniFormat)
+
+
 @pytest.fixture(scope="module")
-def window():
+def window(tmp_path_factory):
     app = QApplication.instance() or QApplication([])
-    w = Window()
+    store = _store(tmp_path_factory.mktemp("settings") / "agent.ini")
+    store.setValue(
+        "anthropic_api_key", "sk-ant-test"
+    )  # a stand-in: the planner never calls the API here
+    w = Window(store)
     yield w, app
     logging.getLogger("orca").removeHandler(w.log_feed)
 
@@ -759,3 +771,71 @@ def test_run_this_under_a_confirmed_plan_goes_to_the_run_step_with_that_plan(win
         assert 'href="run:' not in w.reply.toHtml()
     finally:
         w.demo_deck.setChecked(False)
+
+
+def test_the_api_key_is_set_under_the_gear_and_kept_in_qt_settings(
+    window, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QDialog, QLineEdit
+
+    _, app = window
+    store = _store(tmp_path / "agent.ini")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    w = Window(store)
+    try:
+        field = w.settings.api_key
+        assert (
+            field.echoMode() == QLineEdit.Password
+            and field.text() == ""
+            and w.settings.key() == ""
+        )
+        field.setText("  sk-ant-new  ")
+        monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
+        w.open_settings()
+        assert _store(tmp_path / "agent.ini").value("anthropic_api_key") == "sk-ant-new"
+        assert (
+            Window(store).settings.api_key.text() == "sk-ant-new"
+        )  # there again in the next window
+        field.setText("typed, then Cancel")
+        monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Rejected)
+        w.open_settings()
+        assert field.text() == "sk-ant-new" and w.settings.key() == "sk-ant-new"
+        field.setText("")  # an empty field forgets the key
+        monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
+        w.open_settings()
+        assert _store(tmp_path / "agent.ini").value("anthropic_api_key") is None
+    finally:
+        logging.getLogger("orca").removeHandler(w.log_feed)
+
+
+def test_without_a_key_sending_says_where_to_set_it_and_calls_nothing(
+    window, tmp_path, monkeypatch
+):
+    _, app = window
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    w = Window(_store(tmp_path / "agent.ini"))
+    try:
+        w.message.setPlainText("weigh row A of bay 3")
+        w.send()
+        assert w.planner is None and w.send_button.isEnabled()
+        assert w.activity[-1][0] == "failed" and "⚙" in w.activity[-1][1]
+        monkeypatch.setenv(
+            "ANTHROPIC_API_KEY", "sk-ant-from-the-shell"
+        )  # an exported key still works
+        assert w.settings.key() == "sk-ant-from-the-shell"
+    finally:
+        logging.getLogger("orca").removeHandler(w.log_feed)
+
+
+def test_the_planner_uses_the_key_from_the_settings(monkeypatch):
+    from agent import ui
+
+    seen = {}
+
+    def fake_plan(request, inventory, history=None, on_message=None, client=None):
+        seen["key"] = client.api_key
+        return SimpleNamespace()
+
+    monkeypatch.setattr(ui, "plan_workflow", fake_plan)
+    RealPlanWorker("anything", DemoInventory(), api_key="sk-ant-settings").run()
+    assert seen["key"] == "sk-ant-settings"
