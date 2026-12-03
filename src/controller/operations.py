@@ -145,11 +145,10 @@ class Workcell:
         return await self.dev.scanner.trigger()
 
     async def heat(self, celsius: float) -> dict:
-        """Start heating the heater well toward `celsius` and return straight away; waiting for the
-        temperature to settle is the caller's decision (see `temperature`)."""
-        target = await self.dev.heater.set(celsius)
-        current, _target, _state = await self.dev.heater.read()
-        return {"target": target, "celsius": current}
+        """Heat the heater well to `celsius` and return when the heater reports it reached: stable at the
+        target. How long to hold it there is the caller's decision."""
+        current = await self.dev.heater.heat(celsius)
+        return {"target": float(celsius), "celsius": current}
 
     async def temperature(self) -> dict:
         current, target, state = await self.dev.heater.read()

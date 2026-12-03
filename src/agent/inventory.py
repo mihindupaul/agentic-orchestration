@@ -4,8 +4,8 @@ The planner never assumes what is on the deck; it asks. Two sources answer the s
 
   ControllerInventory  the live answer, from the workcell controller service (`make ctl`), which in turn asks the
                        simulator. This is what the agent uses for real.
-  DemoInventory        a fixed answer (the simulator's demo deck: bay 3 full, bay 8 empty), for trying the agent
-                       without the controller running, and for tests.
+  DemoInventory        a fixed answer (the controller's `DemoCell`: full racks in bays 2 and 3, bay 8 empty), for
+                       trying the agent without the controller running, and for tests.
 """
 
 from __future__ import annotations
@@ -25,19 +25,17 @@ class Inventory(Protocol):
 
 
 class DemoInventory:
-    """The simulator's demo deck, fixed: full racks in bays 2 and 3, an empty rack in bay 8, nothing elsewhere."""
+    """The demo deck, fixed: the controller's `DemoCell` (full racks in bays 2 and 3, an empty rack in bay 8),
+    or the `racks` given ({bay: [wells]}). The demo MCP endpoint serves the same `DemoCell`."""
 
     def __init__(self, racks: dict | None = None):
-        self.racks = (
-            racks
-            if racks is not None
-            else {2: list(ALL_WELLS), 3: list(ALL_WELLS), 8: []}
-        )
+        from controller.cell import DemoCell
+
+        self.cell = DemoCell(racks)
 
     def rack(self, bay: int) -> dict:
-        if bay not in self.racks:
-            return {"bay": bay, "present": False, "occupied": []}
-        return {"bay": bay, "present": True, "occupied": sorted(self.racks[bay])}
+        r = self.cell.rack(bay)
+        return {"bay": r["bay"], "present": r["present"], "occupied": r["occupied"]}
 
 
 class ControllerInventory:

@@ -155,7 +155,6 @@ def compile_workflow(
         "balance": topology.device("balance", Balance),
         "heater": topology.device("heater", Heater),
     }
-    coolest = min(heat_targets(spec), default=None)
     threads = [
         vial_thread(
             process,
@@ -163,7 +162,6 @@ def compile_workflow(
             target,
             devices,
             results,
-            coolest,
             via=routes.get((process.source.bay, well)),
             wait_for=wait_for_leaving((process.source.bay, well), process),
         )
@@ -198,7 +196,6 @@ def vial_thread(
     target: str,
     devices: dict,
     results: dict,
-    coolest: float | None,
     via: tuple | None = None,
     wait_for: str | None = None,
 ):
@@ -240,7 +237,6 @@ def vial_thread(
                     step,
                     record,
                     f"{name}/{i}",
-                    coolest,
                     left_event=f"{name}/left" if i == 0 else None,
                 ),
                 variant,
@@ -324,7 +320,6 @@ def step_action(
     step,
     record: dict,
     done_event: str,
-    coolest: float | None,
     left_event: str | None = None,
 ):
     """The body of one action: what the instrument does with the vial standing in it. It records what it found
@@ -339,13 +334,13 @@ def step_action(
             await ctx.emit(left_event)
         if record["status"] == "waiting":
             record["status"] = "running"
-        await body(ctx.device(), step, record, coolest)
+        await body(ctx.device(), step, record)
         await ctx.emit(done_event)
 
     return action
 
 
-async def _scan(reader, step: Scan, record: dict, coolest) -> None:
+async def _scan(reader, step: Scan, record: dict) -> None:
     code, attempts = None, 0
     while code is None and attempts < step.tries:
         attempts += 1
@@ -357,35 +352,18 @@ async def _scan(reader, step: Scan, record: dict, coolest) -> None:
         )
 
 
-async def _weigh(balance, step: Weigh, record: dict, coolest) -> None:
+async def _weigh(balance, step: Weigh, record: dict) -> None:
     record["grams"] = (await balance.weigh())["grams"]
 
 
-async def _heat(heater, step: Heat, record: dict, coolest: float | None) -> None:
+async def _heat(heater, step: Heat, record: dict) -> None:
+    """`heater.heat` returns on the heater's own completion (stable at the target), so nothing is polled.
+    Only the heater is reserved meanwhile: the arm and the other instruments serve other vials."""
     t0 = time.monotonic()
     await heater.heat(step.celsius)
-    await _until(heater, lambda r: r["stable"], hold_s=step.hold_s)
+    await asyncio.sleep(step.hold_s)
     record.update(celsius=step.celsius, in_heater_s=round(time.monotonic() - t0, 1))
-    # The next vial must not go into a heater hotter than its own target. If this plan heats to more than one
-    # temperature, cool to the lowest of them before letting the vial (and the heater) go.
-    if coolest is not None and step.celsius > coolest + 0.5:
-        await heater.heat(coolest)
-        await _until(heater, lambda r: r["celsius"] <= coolest + 0.5)
-        record["cooled_to"] = coolest
-
-
-async def _until(heater, ready, hold_s: float = 0.0) -> None:
-    """Poll the heater until `ready(reading)` has held for `hold_s` seconds. Only the heater is reserved
-    meanwhile: the arm and the other instruments serve other vials."""
-    since = None
-    while True:
-        if ready(await heater.temperature()):
-            since = since or time.monotonic()
-            if time.monotonic() - since >= hold_s:
-                return
-        else:
-            since = None
-        await asyncio.sleep(0.2)
+    # The heater stays at this target when the vial leaves: the next vial's heat takes it from there.
 
 
 # ------------------------------------------------------------------------------------------- the whole plan

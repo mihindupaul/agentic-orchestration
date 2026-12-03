@@ -229,7 +229,7 @@ class SimStationDriver(BaseDriver):
             return {"grams": 1.8}
         if op == "heat":
             self.target = float(params["celsius"])
-            return {"target": self.target, "celsius": 22.0}
+            return {"target": self.target, "celsius": self.target}  # reached at once
         if op == "temperature":
             if self.target is None:
                 return {

@@ -36,6 +36,21 @@ class Line:
         return (await self.r.readline()).decode().strip()
 
 
+class Instrument(Line):
+    """An instrument port: `<id>,<command>` is acknowledged at once and completed later. `ask` checks the ACK
+    and returns the completion without its id; one request at a time (see the concurrency test for more)."""
+
+    n = 0
+
+    async def ask(self, text: str) -> str:
+        Instrument.n += 1
+        rid = str(Instrument.n)
+        assert await super().ask(f"{rid},{text}") == f"{rid},ACK"
+        got, _, reply = (await self.r.readline()).decode().strip().partition(",")
+        assert got == rid
+        return reply
+
+
 class Raw:
     """One raw line connection per device port: just enough to poke the simulator in tests."""
 
@@ -51,7 +66,8 @@ class Raw:
         ):
             r, w = await asyncio.open_connection("127.0.0.1", ports[name])
             self._writers.append(w)
-            setattr(self, name.removeprefix("arm_"), Line(r, w))
+            kind = Instrument if name in ("balance", "scanner", "heater") else Line
+            setattr(self, name.removeprefix("arm_"), kind(r, w))
         self.dash = self.dashboard
         return self
 
@@ -229,6 +245,7 @@ async def heat_until(sim, orch, seconds, step=0.5) -> list:
 def test_heater_refuses_without_vial_and_out_of_range():
     async def job(sim, orch):
         assert await orch.heater.ask("SET,60") == "ERR,NO_VIAL"
+        assert await orch.heater.ask("HEAT,60") == "ERR,NO_VIAL"
         assert await orch.heater.ask("TEMP") == "T,22.0,22.0,OFF"
         await dock_in_heater(sim, orch)
         assert await orch.heater.ask("SET,24") == "ERR,RANGE"
@@ -299,6 +316,55 @@ def test_heater_overshoot_fault_peaks_then_settles():
         peak = max(c for _t, c, _tt, _s in readings)
         assert 66.5 <= peak <= 68.5  # about 8 C over, give or take the polling step
         assert readings[-1][3] == "STABLE" and abs(readings[-1][1] - 60) <= 0.5
+
+    run(job)
+
+
+def test_heat_replies_only_once_the_well_is_stable_at_the_target():
+    async def job(sim, orch):
+        await dock_in_heater(sim, orch)
+        assert await orch.heater.ask("HEAT,101") == "ERR,RANGE"
+        t0 = sim.clock.now()
+        reply = await orch.heater.ask("HEAT,60")  # the reply is the completion
+        assert reply.startswith("OK,REACHED,")
+        assert abs(float(reply.split(",")[2]) - 60) <= 0.5
+        assert sim.clock.now() - t0 >= (60 - 22) / 2  # at most 2 C per simulated second
+        assert (await temp(orch))[2] == "STABLE"
+
+    run(job)
+
+
+def test_an_instrument_acknowledges_at_once_and_completes_each_request_by_id():
+    async def job(sim, orch):
+        await dock_in_heater(sim, orch)
+        h = orch.heater
+        h.w.write(b"41,HEAT,60\n42,TEMP\n")  # two requests in flight on one connection
+        await h.w.drain()
+        lines = [(await h.r.readline()).decode().strip() for _ in range(4)]
+        assert lines[:2] == ["41,ACK", "42,ACK"]  # both accepted at once
+        assert lines[2].startswith(
+            "42,T,"
+        )  # the reading completes while the heat goes on
+        assert lines[3].startswith("41,OK,REACHED,")
+        assert await Line(h.r, h.w).ask("TEMP") == "ERR,NO_ID"
+
+    run(job)
+
+
+def test_heat_times_out_on_a_heater_timeout_fault_and_stops_on_off():
+    async def job(sim, orch):
+        await dock_in_heater(sim, orch)
+        await orch.adm(cmd="inject", fault="heater_timeout")
+        t0 = sim.clock.now()
+        assert await orch.heater.ask("HEAT,60") == "ERR,TIMEOUT"
+        assert sim.clock.now() - t0 >= sim.heater_spec.reach_timeout_s
+        # an OFF from another connection ends a HEAT that is still waiting
+        r, w = await asyncio.open_connection("127.0.0.1", sim.ports["heater"])
+        pending = asyncio.ensure_future(orch.heater.ask("HEAT,90"))
+        await sim.clock.sleep(5)
+        assert await Instrument(r, w).ask("OFF") == "OK,OFF"
+        assert await pending == "ERR,ABORTED"
+        w.close()
 
     run(job)
 

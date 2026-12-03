@@ -1,7 +1,7 @@
 """Example requests kept as text files in `examples/agent_requests/` at the top of the repository: demos of
 what a person can ask, and test cases.
 
-A file holds the request, plus `#` lines for people that are not sent to Claude. One of them says what the
+A file holds the request, plus `#` lines for people that are not sent to the AI. One of them says what the
 agent should do: `# expect: plan` (hand in a spec) or `# expect: no plan` (explain or ask instead).
 """
 
@@ -18,7 +18,7 @@ FOLDER = (
 @dataclass
 class Example:
     name: str  # file name without .txt, e.g. "03_rules_weight_and_code"
-    request: str  # what is sent to Claude
+    request: str  # what is sent to the AI
     expect_plan: (
         bool  # True: a spec should come back; False: an explanation or a question
     )

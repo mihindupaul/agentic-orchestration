@@ -18,6 +18,7 @@ import contextlib
 import inspect
 import time
 
+from . import cell
 from .deck import Deck
 from .devices import Devices
 from .errors import (
@@ -104,6 +105,14 @@ class Controller:
     def events(self, n: int = 50) -> list:
         return self._events[-n:]
 
+    def describe(self) -> dict:
+        """What the cell is and what it can do, for a planner (cell.py): served over MCP and the JSON API."""
+        return cell.describe(self.deck)
+
+    async def rack_map(self, bay: int) -> dict:
+        """Which wells of a bay hold vials (the `rack_map` operation)."""
+        return await self.run("rack_map", bay=bay)
+
     # ------------------------------------------------------------------ operations
     async def run(self, op: str, **args) -> dict:
         """Run one operation and return its result. Raises ControllerBusy / ControllerFault (nothing
@@ -162,7 +171,7 @@ class Controller:
         return {}
 
     async def _op_heat(self, celsius: float) -> dict:
-        """Start heating; does not wait. Whether and how long to wait is up to the workflow."""
+        """Heat and wait for the heater's completion (stable at the target). The hold is up to the workflow."""
         try:
             celsius = float(celsius)
         except (TypeError, ValueError):
@@ -176,6 +185,16 @@ class Controller:
                 )
             if exc.code == "NO_VIAL":
                 raise OperationError("heat: no vial in the heater")
+            if (
+                exc.code == "TIMEOUT"
+            ):  # a heater problem, not a bad request: someone has to look
+                raise DeviceError(
+                    f"heat: the heater did not reach {celsius:g} C", exc.code
+                )
+            if exc.code == "ABORTED":
+                raise DeviceError(
+                    f"heat: stopped before reaching {celsius:g} C", exc.code
+                )
             raise
 
     async def _op_temperature(self) -> dict:

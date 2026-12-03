@@ -26,7 +26,7 @@ A process with routes decides each vial's destination while it runs, so every we
 route's and the default) has to be free now and used by no other vial of the plan, unless it is the vial's own
 well. That keeps vials with routes out of chains and swaps, whose order is fixed before the run.
 
-`submit_workflow` runs it, so Claude gets the errors back and can fix the plan before it is accepted. The
+`submit_workflow` runs it, so the model gets the errors back and can fix the plan before it is accepted. The
 result also lists the moves of each process, which the compiler builds threads for: only wells that hold a
 vial, so an empty well never stalls a run.
 """

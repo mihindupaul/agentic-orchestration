@@ -113,9 +113,9 @@ def test_a_vial_goes_through_every_instrument_and_ends_in_bay_8():
         assert (await d["balance"].run("weigh"))["grams"] > 0
         await arm.pick_at_coords(at("balance"))
         await arm.place_at_coords(at("heater"))
-        await d["heater"].run("heat", {"celsius": 40})
-        while not (await d["heater"].run("temperature"))["stable"]:
-            await asyncio.sleep(0.002)
+        await d["heater"].run(
+            "heat", {"celsius": 40}
+        )  # returns once the heater has reached it
         await d["heater"].run("heater_off")
         await arm.pick_at_coords(at("heater"))
         await arm.place_at_coords(at("bay8_C1"))

@@ -1,20 +1,26 @@
 """The planning agent without the API: the spec, the tools, and the planner's wiring.
 
-`ScriptedClient` stands in for `anthropic.Anthropic`. Its tool runner plays a fixed script of tool calls
-against the *real* tool functions (so their results and errors are real), then a final reply. That checks
-everything on our side of the API: what the planner sends, how the tools answer, what comes back out."""
+`Scripted` stands in for the model: a Pydantic AI `FunctionModel` that plays a fixed script of tool calls,
+which the real agent loop runs against the *real* tool functions (so their results and errors are real), then a
+final reply. That checks everything on our side of the API: what the planner sends, how the tools answer, what
+comes back out. The cell's tools (describe_cell, rack_inventory) come over real MCP from the controller's
+endpoint, serving the demo deck (`DemoCell`) in a thread of its own."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("anthropic")
-pytest.importorskip("pydantic")
+pytest.importorskip("pydantic_ai")
 from pydantic import ValidationError  # noqa: E402
+from pydantic_ai import ModelResponse, ModelRetry, TextPart, ToolCallPart  # noqa: E402
+from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
+
+pytest.importorskip("mcp")
+from controller.cell import DemoCell  # noqa: E402
+from controller.mcp_server import Background  # noqa: E402
 
 from agent import DemoInventory, PlanningError, WorkflowSpec, plan_workflow  # noqa: E402
-from agent.planner import MODEL, SYSTEM_PROMPT  # noqa: E402
+from agent.planner import SETTINGS, SYSTEM_PROMPT  # noqa: E402
 from agent.tools import PlanBox, make_tools  # noqa: E402
 
 GOOD_SPEC = {
@@ -38,43 +44,54 @@ GOOD_SPEC = {
 }
 
 
+@pytest.fixture(scope="module", autouse=True)
+def demo_mcp():
+    """The controller's MCP endpoint over the demo deck, for every planner test in this module."""
+    global MCP_URL
+    with Background(DemoCell()) as MCP_URL:
+        yield MCP_URL
+
+
+MCP_URL = None
+
+
 # ------------------------------------------------------------------------------------------- the stand-in
-def block(**kw):
-    return SimpleNamespace(**kw)
+class Scripted:
+    """The model, scripted: each request gets the next turn of tool calls ((tool, input) pairs), then `reply`.
+    Records what the agent loop sent (`requests`) and every tool result it sent back (`results`)."""
+
+    def __init__(self, turns, reply="Planned.", finish="stop"):
+        self.turns, self.reply, self.finish = turns, reply, finish
+        self.requests, self.results, self.info = [], [], None
+        self.model = FunctionModel(self._respond)
+
+    def _respond(self, messages, info: AgentInfo) -> ModelResponse:
+        if self.requests:  # what the tools answered to the previous turn
+            for part in messages[-1].parts:
+                if part.part_kind == "tool-return":
+                    self.results.append(
+                        (part.tool_name, str(part.content), part.outcome != "success")
+                    )
+        self.requests.append(messages)
+        self.info = info
+        turn = len(self.requests) - 1
+        if turn < len(self.turns):
+            return ModelResponse(
+                parts=[ToolCallPart(name, args) for name, args in self.turns[turn]]
+            )
+        return ModelResponse(parts=[TextPart(self.reply)], finish_reason=self.finish)
 
 
-class ScriptedClient:
-    """`client.beta.messages.tool_runner(...)` that replays `turns` (lists of (tool, input)), then `reply`."""
+def plan(request, turns=(), reply="Planned.", finish="stop", **kw):
+    """Plan with a scripted model; returns (result, script)."""
+    script = Scripted(list(turns), reply, finish)
+    kw.setdefault("mcp_url", MCP_URL)
+    return plan_workflow(request, DemoInventory(), model=script.model, **kw), script
 
-    def __init__(self, turns, reply="Planned.", final_stop="end_turn"):
-        self.turns, self.reply, self.final_stop = turns, reply, final_stop
-        self.sent, self.results = None, []
-        self.beta = SimpleNamespace(
-            messages=SimpleNamespace(tool_runner=self._tool_runner)
-        )
 
-    def _tool_runner(self, **kwargs):
-        self.sent = kwargs
-        tools = {t.name: t for t in kwargs["tools"]}
-        for turn in self.turns:
-            content = [
-                block(type="tool_use", name=name, input=args) for name, args in turn
-            ]
-            yield block(content=content, stop_reason="tool_use", stop_details=None)
-            for name, args in turn:  # what the real runner does between round trips
-                try:
-                    self.results.append((name, tools[name].call(args), False))
-                except (
-                    Exception
-                ) as exc:  # the real runner sends these back with is_error
-                    self.results.append((name, str(exc), True))
-        yield block(
-            content=[block(type="text", text=self.reply)],
-            stop_reason=self.final_stop,
-            stop_details=block(explanation="declined")
-            if self.final_stop == "refusal"
-            else None,
-        )
+def tools_of(box=None):
+    """The tools by name, each as its plain function (what the agent loop calls)."""
+    return {t.name: t.function for t in make_tools(DemoInventory(), box or PlanBox())}
 
 
 # ------------------------------------------------------------------------------------------- the spec
@@ -108,57 +125,80 @@ def test_the_spec_refuses_what_the_cell_cannot_do(change):
 
 
 # ------------------------------------------------------------------------------------------- the tools
-def test_tools_answer_from_the_inventory():
-    box = PlanBox()
-    tools = {t.name: t for t in make_tools(DemoInventory(), box)}
-    assert set(tools) == {
-        "describe_cell",
-        "rack_inventory",
-        "submit_workflow",
-        "mark_plan_ready",
-    }
-    assert "heater" in json.loads(tools["describe_cell"].call({}))["instruments"]
-    bay3 = json.loads(tools["rack_inventory"].call({"bay": 3}))
-    assert bay3["count"] == 96 and bay3["vials_per_row"]["C"] == 12
-    assert json.loads(tools["rack_inventory"].call({"bay": 8}))["count"] == 0
-    assert json.loads(tools["rack_inventory"].call({"bay": 5}))["present"] is False
+def test_the_agent_carries_no_description_of_the_cell():
+    assert set(tools_of()) == {"submit_workflow", "mark_plan_ready"}  # its own tools
+    import agent.tools
+
+    assert not hasattr(agent.tools, "CELL")
 
 
-def test_submit_workflow_shows_claude_the_spec_schema():
+def test_the_cell_tools_come_from_the_controller_over_mcp():
+    _, script = plan(
+        "what is in bays 3, 8 and 5?",
+        [
+            [("describe_cell", {})],
+            [
+                ("rack_inventory", {"bay": 3}),
+                ("rack_inventory", {"bay": 8}),
+                ("rack_inventory", {"bay": 5}),
+                ("rack_inventory", {"bay": 9}),
+            ],
+        ],
+    )
+    answers = {}
+    for name, content, _error in script.results:
+        answers.setdefault(name, []).append(content)
+    assert "heater" in json.loads(answers["describe_cell"][0])["instruments"]
+    bay3, bay8, bay5, bay9 = answers["rack_inventory"]
+    assert (
+        json.loads(bay3)["count"] == 96 and json.loads(bay3)["vials_per_row"]["C"] == 12
+    )
+    assert json.loads(bay8)["count"] == 0 and json.loads(bay5)["present"] is False
+    assert "no bay 9" in bay9  # the controller's error reaches the model
+
+
+def test_submit_workflow_shows_the_model_the_spec_schema():
     submit = {t.name: t for t in make_tools(DemoInventory(), PlanBox())}[
         "submit_workflow"
     ]
-    schema = submit.to_dict()["input_schema"]
-    assert {"name", "summary", "processes"} <= set(schema["properties"])
+    schema = submit.function_schema.json_schema
+    assert {"name", "summary", "processes"} <= set(
+        schema["properties"]
+    )  # the spec itself, not wrapped
     assert (
         "Heat" in schema["$defs"]
         and schema["$defs"]["Heat"]["properties"]["celsius"]["maximum"] == 100
     )
+    assert submit.description.startswith("Hand in the finished workflow spec")
 
 
 def test_a_rejected_spec_names_the_field_to_fix():
-    box = PlanBox()
-    submit = {t.name: t for t in make_tools(DemoInventory(), box)}["submit_workflow"]
     bad = json.loads(json.dumps(GOOD_SPEC))
     bad["processes"][1]["steps"][0]["celsius"] = 150
-    with pytest.raises(Exception, match=r"processes\.1\.steps\.0\.heat\.celsius"):
-        submit.call(bad)
-    assert box.spec is None and len(box.attempts) == 1
-    assert submit.call(GOOD_SPEC).startswith(
+    result, script = plan(
+        "...", [[("submit_workflow", bad)], [("submit_workflow", GOOD_SPEC)]]
+    )
+    (name, text, error), (_, accepted, ok_error) = script.results
+    assert name == "submit_workflow" and error and "celsius" in text and "100" in text
+    assert not ok_error and accepted.startswith(
         "accepted (scan_weigh: 24 vials, heat: 24 vials)"
     )
-    assert box.spec.name == "rows_c_to_f" and box.report.ok
+    assert result.spec.name == "rows_c_to_f" and result.report.ok
+    assert (
+        result.submissions == 1
+    )  # the bad one never reached the function: the schema stopped it
 
 
 # ------------------------------------------------------------------------------------------- the planner
 def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
     bad = json.loads(json.dumps(GOOD_SPEC))
     bad["processes"][1]["steps"][0]["celsius"] = 150
-    client = ScriptedClient(
+    result, script = plan(
+        "scan and weigh C and E, heat D and F, all to bay 8",
         [
             [("describe_cell", {})],
             [("rack_inventory", {"bay": 3}), ("rack_inventory", {"bay": 8})],
-            [("submit_workflow", bad)],  # rejected: Claude gets the field error ...
+            [("submit_workflow", bad)],  # rejected: the model gets the field error ...
             [("submit_workflow", GOOD_SPEC)],  # ... and submits a corrected spec
             [
                 (
@@ -169,39 +209,30 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
         ],
         reply="Rows C and E will be scanned and weighed, D and F heated.",
     )
-    result = plan_workflow(
-        "scan and weigh C and E, heat D and F, all to bay 8",
-        DemoInventory(),
-        client=client,
-    )
-
-    sent = client.sent
-    assert sent["model"] == MODEL and sent["system"] == SYSTEM_PROMPT
-    assert sent["messages"] == [
-        {
-            "role": "user",
-            "content": "scan and weigh C and E, heat D and F, all to bay 8",
-        }
-    ]
-    assert sent["thinking"] == {"type": "adaptive"} and sent["output_config"] == {
-        "effort": "high"
+    first = script.requests[0]
+    parts = {p.part_kind: p.content for p in first[0].parts}
+    assert parts["system-prompt"] == SYSTEM_PROMPT
+    assert parts["user-prompt"] == "scan and weigh C and E, heat D and F, all to bay 8"
+    assert {t.name for t in script.info.function_tools} == {
+        "describe_cell",
+        "rack_inventory",
+        "submit_workflow",
+        "mark_plan_ready",
     }
-    assert (
-        sent["fallbacks"] == "default"
-        and "server-side-fallback-2026-07-01" in sent["betas"]
-    )
-    assert "tool_choice" not in sent  # forced tool choice is a 400 on this model
+    assert script.info.model_settings["max_tokens"] == 16000
+    # the stand-in cannot think, so Pydantic AI leaves thinking out of what it gets: check the setting itself
+    assert SETTINGS["thinking"] == "high"
 
-    assert [r[2] for r in client.results] == [
+    assert [error for _, _, error in script.results] == [
         False,
         False,
         False,
         True,
         False,
         False,
-    ]  # only the bad spec erred
+    ]  # only the bad spec
     assert result.spec == WorkflowSpec.model_validate(GOOD_SPEC) and result.ready
-    assert result.submissions == 2 and result.reply.startswith("Rows C and E")
+    assert result.reply.startswith("Rows C and E")
     assert [name for name, _ in result.tool_calls] == [
         "describe_cell",
         "rack_inventory",
@@ -212,28 +243,65 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
     ]
 
 
-def test_no_spec_when_claude_explains_instead_of_submitting():
-    client = ScriptedClient(
+def test_no_controller_to_describe_the_cell_is_a_planning_error():
+    import socket
+
+    with socket.socket() as s:  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    with pytest.raises(PlanningError, match="no workcell controller answers"):
+        plan("anything", mcp_url=f"http://127.0.0.1:{closed}/mcp/")
+
+
+def test_the_tool_calls_are_reported_as_they_happen():
+    seen = []
+    plan(
+        "...",
+        [[("rack_inventory", {"bay": 3})]],
+        on_tool_call=lambda name, args: seen.append((name, args)),
+    )
+    assert seen == [("rack_inventory", {"bay": 3})]
+
+
+def test_no_spec_when_the_ai_explains_instead_of_submitting():
+    result, _ = plan(
+        "shake row A",
         [[("rack_inventory", {"bay": 3})]],
         reply="The cell has no shaker; nearest plan: ...",
     )
-    result = plan_workflow("shake row A", DemoInventory(), client=client)
     assert result.spec is None and "no shaker" in result.reply
 
 
 @pytest.mark.parametrize(
-    "stop, message",
-    [
-        ("refusal", "declined"),
-        ("max_tokens", "cut off"),
-        ("tool_use", "still calling tools"),
-    ],
+    "finish, message", [("content_filter", "declined"), ("length", "cut off")]
 )
-def test_a_reply_that_did_not_end_normally_is_an_error(stop, message):
+def test_a_reply_that_did_not_end_normally_is_an_error(finish, message):
     with pytest.raises(PlanningError, match=message):
-        plan_workflow(
-            "anything", DemoInventory(), client=ScriptedClient([], final_stop=stop)
-        )
+        plan("anything", finish=finish)
+
+
+def test_a_model_that_keeps_calling_tools_is_stopped():
+    with pytest.raises(PlanningError, match="still calling tools after 3 round trips"):
+        plan("anything", [[("describe_cell", {})]] * 10, max_iterations=3)
+
+
+def test_a_model_name_picks_its_provider_and_uses_the_key_it_is_given():
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.models.google import GoogleModel
+
+    from agent.planner import MODEL, MODELS, make_model, provider_of
+
+    claude = make_model(MODEL, "sk-ant-test")
+    gemini = make_model("google:gemini-3.8-flash", "AIza-test")
+    assert (
+        isinstance(claude, AnthropicModel) and claude.model_name == "claude-sonnet-5-5"
+    )
+    assert claude.client.api_key == "sk-ant-test"
+    assert isinstance(gemini, GoogleModel) and gemini.model_name == "gemini-3.8-flash"
+    assert {provider_of(m) for m in MODELS} == {"anthropic", "google"}
+    for wrong in ("openai:gpt-5", "claude-sonnet-5-5", "anthropic:", "ollama:"):
+        with pytest.raises(PlanningError, match="unknown model"):
+            provider_of(wrong)
 
 
 # ------------------------------------------------------------------------------------------- rules
@@ -381,12 +449,11 @@ def test_an_example_file_needs_an_expect_line(tmp_path):
 
 
 def test_an_answer_continues_the_conversation():
-    """Claude asks for a temperature; the person's answer is sent with the earlier turns, and Claude plans."""
-    asking = ScriptedClient(
-        [[("rack_inventory", {"bay": 3})]], reply="Which temperature, 25 to 100 C?"
-    )
-    first = plan_workflow(
-        "Heat row E of bay 3, then bay 8.", DemoInventory(), client=asking
+    """The AI asks for a temperature; the person's answer is sent with the earlier turns, and the AI plans."""
+    first, _ = plan(
+        "Heat row E of bay 3, then bay 8.",
+        [[("rack_inventory", {"bay": 3})]],
+        reply="Which temperature, 25 to 100 C?",
     )
     assert first.spec is None and first.conversation == [
         {"role": "user", "content": "Heat row E of bay 3, then bay 8."},
@@ -406,19 +473,25 @@ def test_an_answer_continues_the_conversation():
             }
         ],
     }
-    planning = ScriptedClient(
+    second, script = plan(
+        "50 C, hold 10 s",
         [
             [("submit_workflow", heat_e)],
             [("mark_plan_ready", {"note": "Row E to 50 C."})],
         ],
         reply="Row E will be heated to 50 C.",
+        history=first.conversation,
     )
-    second = plan_workflow(
-        "50 C, hold 10 s", DemoInventory(), history=first.conversation, client=planning
-    )
-    assert planning.sent["messages"] == [
-        *first.conversation,
-        {"role": "user", "content": "50 C, hold 10 s"},
+    sent = [
+        (m.kind, p.content)
+        for m in script.requests[0]
+        for p in m.parts
+        if p.part_kind in ("user-prompt", "text")
+    ]
+    assert sent == [
+        ("request", "Heat row E of bay 3, then bay 8."),
+        ("response", "Which temperature, 25 to 100 C?"),
+        ("request", "50 C, hold 10 s"),
     ]
     assert (
         second.spec.processes[0].steps[0].celsius == 50
@@ -430,25 +503,24 @@ def test_an_answer_continues_the_conversation():
 # ------------------------------------------------------------------------------------------- ready to run
 def test_mark_plan_ready_needs_an_accepted_spec_and_a_new_submission_clears_it():
     box = PlanBox()
-    tools = {t.name: t for t in make_tools(DemoInventory(), box)}
-    with pytest.raises(Exception, match="submit_workflow first"):
-        tools["mark_plan_ready"].call({"note": "too early"})
-    tools["submit_workflow"].call(GOOD_SPEC)
+    tools = tools_of(box)
+    good = WorkflowSpec.model_validate(GOOD_SPEC)
+    with pytest.raises(ModelRetry, match="submit_workflow first"):
+        tools["mark_plan_ready"]("too early")
+    tools["submit_workflow"](good)
     assert not box.ready
-    assert "ready for approval" in tools["mark_plan_ready"].call(
-        {"note": "48 vials into bay 8."}
-    )
+    assert "ready for approval" in tools["mark_plan_ready"]("48 vials into bay 8.")
     assert box.ready and box.ready_note == "48 vials into bay 8."
-    tools["submit_workflow"].call(GOOD_SPEC)  # a new spec ...
+    tools["submit_workflow"](good)  # a new spec ...
     assert not box.ready  # ... must be marked again
 
 
 def test_an_accepted_spec_that_is_not_marked_ready_is_not_ready():
-    client = ScriptedClient(
+    result, _ = plan(
+        "...",
         [[("submit_workflow", GOOD_SPEC)]],
         reply="Planned, but should the heated rows go to bay 8 or bay 7?",
     )
-    result = plan_workflow("...", DemoInventory(), client=client)
     assert result.spec is not None and not result.ready
 
 
@@ -494,7 +566,7 @@ def test_a_source_refuses_what_is_not_a_set_of_wells(kw, error):
         source(**kw)
 
 
-def test_a_swap_is_rejected_until_claude_adds_transit_wells():
+def test_a_swap_is_rejected_until_the_ai_adds_transit_wells():
     """Swap rows A and H of bay 3: the first submission has no transit wells and comes back with the cycle error;
     the second names twelve free wells (bay 8 row A) and is accepted."""
     swap = {
@@ -519,7 +591,8 @@ def test_a_swap_is_rejected_until_claude_adds_transit_wells():
         **swap,
         "transit": [{"bay": 8, "well": f"A{c}"} for c in range(1, 13)],
     }
-    client = ScriptedClient(
+    result, script = plan(
+        "swap the first row of vials with the last row in bay 3",
         [
             [("rack_inventory", {"bay": 3}), ("rack_inventory", {"bay": 8})],
             [("submit_workflow", swap)],
@@ -530,14 +603,9 @@ def test_a_swap_is_rejected_until_claude_adds_transit_wells():
                     {"note": "Rows A and H of bay 3 swap places, via bay 8 row A."},
                 )
             ],
-        ]
+        ],
     )
-    result = plan_workflow(
-        "swap the first row of vials with the last row in bay 3",
-        DemoInventory(),
-        client=client,
-    )
-    errors = [(text, err) for _, text, err in client.results]
+    errors = [(text, err) for _, text, err in script.results]
     assert (
         errors[2][1]
         and "form a cycle" in str(errors[2][0])
@@ -561,20 +629,61 @@ def test_a_spec_with_routes_is_accepted():
             }
         ],
     }
-    client = ScriptedClient(
-        [[("submit_workflow", spec)], [("mark_plan_ready", {"note": "sort row C"})]]
-    )
-    result = plan_workflow(
+    result, _ = plan(
         "weigh row C; heavier than 1 g to bay 8, otherwise back",
-        DemoInventory(),
-        client=client,
+        [[("submit_workflow", spec)], [("mark_plan_ready", {"note": "sort row C"})]],
     )
     assert result.ready and result.spec.processes[0].routes[0].then.bay == 8
     assert len(result.report.candidates) == 12
 
 
-def test_the_system_prompt_keeps_claude_to_workcell_planning():
+def test_the_system_prompt_keeps_the_ai_to_workcell_planning():
     assert (
         "## Only workcell planning" in SYSTEM_PROMPT
         and "light-hearted line" in SYSTEM_PROMPT
     )
+
+
+def test_an_ollama_model_runs_locally_without_a_key():
+    from pydantic_ai.models.ollama import OllamaModel
+
+    from agent.planner import OLLAMA_URL, make_model, needs_key
+
+    local = make_model("ollama:gemma4:26b")  # the name keeps its own colon
+    assert isinstance(local, OllamaModel) and local.model_name == "gemma4:26b"
+    assert local.base_url.rstrip("/") == OLLAMA_URL.rstrip("/")
+    assert make_model(
+        "ollama:qwen3", ollama_url="http://192.168.64.1:11434/v1"
+    ).base_url.startswith("http://192.168.64.1")
+    assert not needs_key("ollama:gemma4:26b") and needs_key(
+        "anthropic:claude-sonnet-5-5"
+    )
+
+
+def test_local_models_lists_what_ollama_has_and_nothing_when_it_is_not_running():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from agent.planner import local_models
+
+    class Ollama(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(
+                {"models": [{"name": "gemma4:26b"}, {"name": "qwen3:8b"}]}
+            ).encode()
+            self.send_response(200 if self.path == "/api/tags" else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Ollama)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/v1"
+        assert local_models(url) == ["ollama:gemma4:26b", "ollama:qwen3:8b"]
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert local_models(url) == []  # not running: nothing, quickly, no error

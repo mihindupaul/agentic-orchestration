@@ -23,8 +23,8 @@ defined here. Later steps check the spec against the live cell (validator), turn
     }
 
 Every process runs at the same time as the others; Orca shares the arm and the instruments between them.
-The same Pydantic models serve three purposes: they become the tool's input schema that Claude sees,
-they validate what Claude sends, and they are the input to the validator and compiler.
+The same Pydantic models serve three purposes: they become the tool's input schema that the model sees,
+they validate what the model sends, and they are the input to the validator and compiler.
 """
 
 from __future__ import annotations

@@ -1,20 +1,21 @@
-"""The agent's window: plan with Claude in a chat, run the plan on the cell, watch it, stop it.
+"""The agent's window: plan with the AI in a chat, run the plan on the cell, watch it, stop it.
 
     .venv-orca/bin/python -m agent.ui
 
 Two steps, one page each, with a step bar on top:
 
-  1 Describe  a chat with Claude: say what should happen (or pick one of examples/agent_requests/) and Send.
-              Claude plans against the deck (the live controller, or the demo deck); its replies, questions and
+  1 Describe  a chat with the AI: say what should happen (or pick one of examples/agent_requests/) and Send.
+              The AI plans against the deck (the live controller, or the demo deck); its replies, questions and
               tool calls show in the conversation, and an answer is just the next message. A plan ready to run
               shows in green with the job size and the deck check, Details (the plan's structure, in a popup)
               and Run this
   2 Run       asks for approval, checks the deck once more, then compiles the plan and runs it through Orca and
               the controller; shown: Orca's phase for the run, every vial's status, and a feed of what Orca
               does. Stop is Orca's operator stop (pause, then a confirmed abort); the heater is switched off
-  ⚙         your Anthropic API key (kept on this computer with Qt's QSettings), the controller's host and
-            port, and the demo deck; the pill next to it shows whether the controller answers (checked every
-            few seconds)
+  ⚙         the AI model (Claude, Gemini, or a local model with Ollama), your API key for each cloud provider
+            and the Ollama URL (kept on this computer with Qt's QSettings), the controller's host and port,
+            and the demo deck; the pill next to it shows whether the controller answers (checked every few
+            seconds)
 
 Planning and running each happen in a QThread of their own, so the window stays responsive: the planner waits
 on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt signals.
@@ -31,13 +32,13 @@ import os
 import sys
 import time
 
-import anthropic
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -64,7 +65,18 @@ from PySide6.QtWidgets import (
 
 from .examples import all_examples
 from .inventory import ControllerInventory, DemoInventory
-from .planner import PlanningError, plan_workflow
+from .planner import (
+    KEY_ENV,
+    MODEL,
+    MODELS,
+    OLLAMA_URL,
+    PROVIDER_NAMES,
+    PlanningError,
+    local_models,
+    needs_key,
+    plan_workflow,
+    provider_of,
+)
 from .spec import Heat, WorkflowSpec
 from .validator import Report, validate
 
@@ -75,31 +87,37 @@ APP_NAME = (
 DESCRIBE, RUN = range(2)  # the steps, in order
 STEP_NAMES = ["Describe", "Run"]
 FIRST_MESSAGE_HINT = (
-    "Message Claude, e.g. Scan and weigh row C of bay 3, then put the vials in the same wells of "
+    "Message the AI, e.g. Scan and weigh row C of bay 3, then put the vials in the same wells of "
     "bay 8.  (Shift+Enter: new line)"
 )
 
 
 # ------------------------------------------------------------------------------------------- workers
 class PlanWorker(QThread):
-    """Runs the planner (a blocking API conversation) off the window's thread."""
+    """Runs the planner (a blocking conversation with the model's API) off the window's thread."""
 
     tool_call = Signal(str)
     planned = Signal(object)
     failed = Signal(str)
 
     def __init__(
-        self, request: str, inventory, history: list | None = None, api_key: str = ""
+        self,
+        request: str,
+        inventory,
+        history: list | None = None,
+        model: str = MODEL,
+        api_key: str = "",
+        ollama_url: str = "",
+        mcp_url: str | None = None,
     ):
         super().__init__()
         self.request, self.inventory, self.history = request, inventory, history
-        self.api_key = api_key
+        self.model, self.api_key, self.ollama_url = model, api_key, ollama_url
+        self.mcp_url = mcp_url
 
     def run(self) -> None:
-        def show(message) -> None:
-            for block in message.content:
-                if block.type == "tool_use":
-                    self.tool_call.emit(f"{block.name}({json.dumps(block.input)[:90]})")
+        def show(name: str, args: dict) -> None:
+            self.tool_call.emit(f"{name}({json.dumps(args)[:90]})")
 
         try:
             self.planned.emit(
@@ -107,18 +125,23 @@ class PlanWorker(QThread):
                     self.request,
                     self.inventory,
                     history=self.history,
-                    on_message=show,
-                    client=anthropic.Anthropic(api_key=self.api_key)
-                    if self.api_key
-                    else None,
+                    model=self.model,
+                    api_key=self.api_key or None,
+                    ollama_url=self.ollama_url or None,
+                    mcp_url=self.mcp_url,
+                    on_tool_call=show,
                 )
             )
         except PlanningError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:  # network, credentials, controller not reachable ...
-            self.failed.emit(
-                f"{type(exc).__name__}: {exc}. Is the Anthropic API key under ⚙ right?"
+            provider = self.model.partition(":")[0]
+            check = (
+                "Is Ollama running, with this model pulled, at the Ollama URL under ⚙?"
+                if provider == "ollama"
+                else f"Is the {PROVIDER_NAMES.get(provider, 'model')} API key under ⚙ right?"
             )
+            self.failed.emit(f"{type(exc).__name__}: {exc}. {check}")
 
 
 class RunWorker(QThread):
@@ -262,59 +285,125 @@ class StepBar(QWidget):
 
 
 class SettingsDialog(QDialog):
-    """The gear's dialog: the Anthropic API key, where the controller is, and whether to plan against the demo
-    deck instead. The key is kept with QSettings (this user, this computer; never in the repository)."""
+    """The gear's dialog: the AI model, an API key per cloud provider and where a local Ollama answers, where the
+    controller is, and whether to plan against the demo deck instead. Model, keys and the Ollama URL are kept with
+    QSettings (this user, this computer; never in the repository)."""
 
-    KEY = "anthropic_api_key"
+    KEYS = {"anthropic": "anthropic_api_key", "google": "google_api_key"}
+    PLACEHOLDERS = {"anthropic": "sk-ant-...", "google": "AIza..."}
 
     def __init__(self, store: QSettings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.store = store
-        self.api_key = QLineEdit(
-            echoMode=QLineEdit.Password, placeholderText="sk-ant-..."
+        self.model = QComboBox(editable=True)
+        self.model.addItems(MODELS)
+        self.model.setToolTip(
+            "provider:model, e.g. anthropic:claude-sonnet-5-5, google:gemini-3.8-flash or ollama:gemma4:26b; "
+            "the models a local Ollama has are listed too"
         )
-        self.api_key.setText(self.saved_key())
+        self.keys = {
+            provider: QLineEdit(
+                echoMode=QLineEdit.Password, placeholderText=self.PLACEHOLDERS[provider]
+            )
+            for provider in self.KEYS
+        }
+        self.ollama_url = QLineEdit(placeholderText=OLLAMA_URL)
+        self.restore()
         self.host = QLineEdit(os.environ.get("CONTROLLER_HOST", "127.0.0.1"))
         self.port = QSpinBox(
             minimum=1,
             maximum=65535,
             value=int(os.environ.get("CONTROLLER_PORT", "8700")),
         )
+        self.mcp_port = QSpinBox(
+            minimum=1,
+            maximum=65535,
+            value=int(os.environ.get("CONTROLLER_MCP_PORT", "8710")),
+        )
+        self.mcp_port.setToolTip(
+            "where the controller describes the cell to the AI (MCP); make ctl serves it"
+        )
         self.demo_deck = QCheckBox("Demo deck (plan only, no controller)")
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form = QFormLayout(self)
-        form.addRow("Anthropic API key", self.api_key)
+        form.addRow("AI model", self.model)
+        for provider, field in self.keys.items():
+            form.addRow(f"{PROVIDER_NAMES[provider]} API key", field)
+        form.addRow("Ollama URL", self.ollama_url)
         form.addRow("Controller host", self.host)
         form.addRow("Controller port", self.port)
+        form.addRow("Controller MCP port", self.mcp_port)
         form.addRow(self.demo_deck)
         form.addRow(buttons)
 
     def values(self) -> tuple:
         return self.host.text().strip(), self.port.value(), self.demo_deck.isChecked()
 
+    def mcp_url(self) -> str:
+        """The controller's MCP endpoint, where the AI learns the cell."""
+        return f"http://{self.host.text().strip()}:{self.mcp_port.value()}/mcp/"
+
     def set_values(self, host: str, port: int, demo: bool) -> None:
         self.host.setText(host)
         self.port.setValue(port)
         self.demo_deck.setChecked(demo)
 
-    def saved_key(self) -> str:
-        return str(self.store.value(self.KEY, "") or "")
+    def saved_model(self) -> str:
+        return str(self.store.value("model", "") or MODEL)
 
-    def save_key(self) -> None:
-        """Keep what the key field holds; an empty field forgets the key."""
-        key = self.api_key.text().strip()
-        if key:
-            self.store.setValue(self.KEY, key)
+    def saved_key(self, provider: str) -> str:
+        return str(self.store.value(self.KEYS[provider], "") or "")
+
+    def saved_ollama_url(self) -> str:
+        return str(self.store.value("ollama_url", "") or OLLAMA_URL)
+
+    def list_local_models(self) -> None:
+        """Add the models the local Ollama has to the picker (asked each time the dialog opens)."""
+        known = {self.model.itemText(i) for i in range(self.model.count())}
+        current = self.model.currentText()
+        self.model.addItems(
+            [m for m in local_models(self.saved_ollama_url()) if m not in known]
+        )
+        self.model.setCurrentText(current)
+
+    def restore(self) -> None:
+        """The fields as saved (on opening, and on Cancel)."""
+        self.model.setCurrentText(self.saved_model())
+        for provider, field in self.keys.items():
+            field.setText(self.saved_key(provider))
+        url = self.saved_ollama_url()
+        self.ollama_url.setText("" if url == OLLAMA_URL else url)  # empty: the default
+
+    def save(self) -> None:
+        """Keep the model and the keys; an empty key field forgets that key."""
+        self.store.setValue("model", self.model.currentText().strip() or MODEL)
+        for provider, field in self.keys.items():
+            key = field.text().strip()
+            if key:
+                self.store.setValue(self.KEYS[provider], key)
+            else:
+                self.store.remove(self.KEYS[provider])
+        url = self.ollama_url.text().strip()
+        if url:
+            self.store.setValue("ollama_url", url)
         else:
-            self.store.remove(self.KEY)
+            self.store.remove("ollama_url")
         self.store.sync()
 
-    def key(self) -> str:
-        """The saved key, else ANTHROPIC_API_KEY from the environment (a key exported in the shell still works)."""
-        return self.saved_key() or os.environ.get("ANTHROPIC_API_KEY", "")
+    def model_name(self) -> str:
+        return self.saved_model()
+
+    def key(self, provider: str) -> str:
+        """The saved key, else the provider's environment variable (a key exported in the shell still works).
+        Empty for a provider that needs none (Ollama)."""
+        if provider not in self.KEYS:
+            return ""
+        return self.saved_key(provider) or next(
+            (os.environ[name] for name in KEY_ENV[provider] if os.environ.get(name)), ""
+        )
 
 
 class ConnectionCheck(QObject):
@@ -410,26 +499,27 @@ class Window(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(760, 900)
         self.result = self.report = self.planner = self.runner = None
+        self.demo_mcp = None  # the demo deck's MCP endpoint, once the demo deck has been planned against
         self.conversation: list = []  # the turns so far, to continue with an answer
         self.activity: list = []  # what the conversation view shows, in order: (kind, text)
         self.plans: list = []  # each confirmed plan of the conversation, in order
-        self.abandoned: list = []  # planners of conversations left while Claude was working
+        self.abandoned: list = []  # planners of conversations left while the AI was working
         self.rows: dict[str, int] = {}
 
         # The window walks through two steps, one page at a time, with a step bar on top:
-        #   1 Describe: a chat with Claude: the conversation, the message box, Send, the examples. A plan marked
+        #   1 Describe: a chat with the AI: the conversation, the message box, Send, the examples. A plan marked
         #               ready shows in the chat in green, with Details (a popup) and Run this
         #   2 Run:      run it on the cell, watch every vial, stop it
 
         # step 1: describe, as a chat: the conversation above, the message box and Send below. The conversation
-        # shows everything that happens while Claude plans, in order: your messages, each tool call as Claude makes
-        # it, Claude's replies. Planning is the only time Claude is involved; the Run step's feed is Orca's alone.
+        # shows everything that happens while the AI plans, in order: your messages, each tool call as the AI makes
+        # it, the AI's replies. Planning is the only time the AI is involved; the Run step's feed is Orca's alone.
         self.reply = QTextBrowser(openLinks=False)
         self.reply.anchorClicked.connect(
             self._link
         )  # "Details" and "Run this" under a confirmed plan
         self.reply.setPlaceholderText(
-            "Describe what you want to do, or pick an example. Claude plans with you here; "
+            "Describe what you want to do, or pick an example. The AI plans with you here; "
             "a plan ready to run shows here with Run this."
         )
         self.message = QPlainTextEdit(
@@ -500,7 +590,7 @@ class Window(QMainWindow):
         # on top: the step bar on the left; top right: whether the controller answers, and the gear for its settings
         self.connection = QLabel()
         self.gear = ClickableLabel(
-            "⚙", toolTip="API key, controller and demo deck"
+            "⚙", toolTip="AI model, API keys, controller and demo deck"
         )  # just the symbol, no button frame
         self.gear.clicked.connect(self.open_settings)
         self.gear.setStyleSheet("font-size: 20pt")
@@ -622,12 +712,13 @@ class Window(QMainWindow):
     }
 
     def open_settings(self) -> None:
+        self.settings.list_local_models()
         before = self.settings.values()
         if self.show_centered(self.settings) != QDialog.Accepted:
             self.settings.set_values(*before)  # Cancel: nothing changes
-            self.settings.api_key.setText(self.settings.saved_key())
+            self.settings.restore()
             return
-        self.settings.save_key()
+        self.settings.save()
         if self.settings.values() != before:
             self.check_connection()
 
@@ -658,6 +749,24 @@ class Window(QMainWindow):
             else ControllerInventory(*self._address())
         )
 
+    def _mcp_url(self) -> str:
+        """Where the AI learns the cell: the controller's MCP endpoint, or with the demo deck an endpoint this window
+        serves itself (the controller's MCP app over the demo deck, started the first time it is needed)."""
+        if not self.demo_deck.isChecked():
+            return self.settings.mcp_url()
+        if self.demo_mcp is None:
+            from controller.cell import DemoCell
+            from controller.mcp_server import Background
+
+            self.demo_mcp = Background(DemoCell())
+            self.demo_mcp.start()
+        return self.demo_mcp.url
+
+    def closeEvent(self, event) -> None:
+        if self.demo_mcp is not None:
+            self.demo_mcp.stop()
+        super().closeEvent(event)
+
     def send_example(self, request: str) -> None:
         """An example picked from the list: sent at once, as a new conversation."""
         self.new_conversation(request)
@@ -665,7 +774,7 @@ class Window(QMainWindow):
 
     def new_conversation(self, text: str = "") -> None:
         """Start again (New conversation, or an example picked): forget the conversation and the plan, and clear
-        their views, back on the Describe step. Claude may still be working on the old conversation: its answer
+        their views, back on the Describe step. The AI may still be working on the old conversation: its answer
         is dropped when it comes (the API call cannot be taken back). A run still going keeps its Run step."""
         if self.planning():
             self.abandoned.append(
@@ -710,7 +819,7 @@ class Window(QMainWindow):
         return super().eventFilter(obj, event)
 
     def send(self) -> None:
-        """Send the message box's text: it continues the conversation, whether Claude asked something or a plan
+        """Send the message box's text: it continues the conversation, whether the AI asked something or a plan
         is ready already (then it refines that plan)."""
         text = self.message.toPlainText().strip()
         if not text or self.planning():
@@ -722,7 +831,7 @@ class Window(QMainWindow):
         return self.planner is not None and self.planner.isRunning()
 
     def _chat_buttons(self, enabled: bool) -> None:
-        """Send waits while Claude is planning; an example or New conversation starts again at any time."""
+        """Send waits while the AI is planning; an example or New conversation starts again at any time."""
         self.send_button.setEnabled(enabled)
 
     def _from_abandoned(self) -> bool:
@@ -732,33 +841,42 @@ class Window(QMainWindow):
     def _ask(self, text: str) -> None:
         self.result = self.report = None
         self.activity.append(("you", text))
+        model = self.settings.model_name()
+        try:
+            provider = provider_of(model)
+        except PlanningError as exc:  # a model name the planner cannot use
+            return self._cannot_plan(f"{exc}. Choose the AI model under ⚙ (top right).")
+        key = self.settings.key(provider)
         if (
-            not self.settings.key()
+            needs_key(model) and not key
         ):  # no key: say where it goes, without calling the API
-            self.activity.append(
-                (
-                    "failed",
-                    "No Anthropic API key: add yours under ⚙ (top right), then send again.",
-                )
+            name = PROVIDER_NAMES[provider]
+            return self._cannot_plan(
+                f"No {name} API key for {model}: add yours under ⚙ (top right), then send again."
             )
-            self._show_conversation()
-            self.set_state("no Anthropic API key: add it under ⚙")
-            return
         self._show_conversation(planning=True)
         self._chat_buttons(False)
-        self.set_state("planning")
+        self.set_state(f"planning with {model}")
         self.pages.setCurrentIndex(DESCRIBE)  # the conversation is where planning shows
         self.update_steps()
         self.planner = PlanWorker(
             text,
             self._inventory(),
             history=self.conversation,
-            api_key=self.settings.key(),
+            model=model,
+            api_key=key,
+            ollama_url=self.settings.saved_ollama_url(),
+            mcp_url=self._mcp_url(),
         )
         self.planner.tool_call.connect(self.tool_called)
         self.planner.planned.connect(self.planned)
         self.planner.failed.connect(self.planning_failed)
         self.planner.start()
+
+    def _cannot_plan(self, message: str) -> None:
+        self.activity.append(("failed", message))
+        self._show_conversation()
+        self.set_state("cannot plan: see the conversation")
 
     def tool_called(self, call: str) -> None:
         if self._from_abandoned():
@@ -784,7 +902,7 @@ class Window(QMainWindow):
             result.conversation,
         )
         self.activity.append(
-            ("plan" if result.ready else "claude", result.reply)
+            ("plan" if result.ready else "ai", result.reply)
         )  # "plan": a confirmed plan
         if result.ready:
             self.plans.append(result)
@@ -792,13 +910,13 @@ class Window(QMainWindow):
         self._chat_buttons(True)
         self.update_steps()
         if not result.ready:
-            # Not ready to run: Claude asked something, explained what is in the way, or wants a choice confirmed
+            # Not ready to run: the AI asked something, explained what is in the way, or wants a choice confirmed
             # before it marks its plan ready. The reply is in the conversation; the next message answers it.
-            self.set_state("Claude is waiting for your answer")
+            self.set_state("the AI is waiting for your answer")
             self.message.setFocus()
             return
         self.run_button.setText("Run on the cell")
-        # The plan is in the conversation, in green: Claude's words, the job size and the deck check, with
+        # The plan is in the conversation, in green: the AI's words, the job size and the deck check, with
         # Details (its structure, in a popup) and Run this. The window stays on the chat.
         self.set_state(
             "planned: Run this to run it"
@@ -824,8 +942,8 @@ class Window(QMainWindow):
         self.go_to(RUN)
 
     def _show_conversation(self, planning: bool = False) -> None:
-        """Everything so far, in order, newest last, as a chat: your messages on the right, Claude's replies on the
-        left, its tool calls as small grey lines between them. `planning`: Claude is still working."""
+        """Everything so far, in order, newest last, as a chat: your messages on the right, the AI's replies on the
+        left, its tool calls as small grey lines between them. `planning`: the AI is still working."""
         palette = self.reply.palette()
         base, accent = palette.color(QPalette.Base), palette.color(QPalette.Highlight)
         mine = _mix(base, accent, 0.25).name()  # a light (or dark) tint of the accent
@@ -862,11 +980,11 @@ class Window(QMainWindow):
                     _bubble(_markdown_html(text) + job + links, confirmed, right=False)
                 )
                 plans += 1
-            elif kind == "claude":
+            elif kind == "ai":
                 blocks.append(_bubble(_markdown_html(text), theirs, right=False))
             elif kind == "tool":
                 blocks.append(
-                    f'<p style="color: gray; font-size: small; margin: 2px 10px">Claude calls '
+                    f'<p style="color: gray; font-size: small; margin: 2px 10px">AI calls '
                     f"<code>{html.escape(text)}</code></p>"
                 )
             else:
@@ -876,7 +994,7 @@ class Window(QMainWindow):
                 )
         if planning:
             blocks.append(
-                '<p style="color: gray; margin: 6px 10px"><i>Claude is planning ...</i></p>'
+                '<p style="color: gray; margin: 6px 10px"><i>AI is planning ...</i></p>'
             )
         self.reply.setHtml("".join(blocks))
         self.message.setPlaceholderText(
@@ -1138,7 +1256,7 @@ def _mix(a: QColor, b: QColor, share: float) -> QColor:
 
 
 def _markdown_html(text: str) -> str:
-    """Claude's Markdown as an HTML fragment (Qt's own Markdown reader), to sit inside a chat bubble."""
+    """The AI's Markdown as an HTML fragment (Qt's own Markdown reader), to sit inside a chat bubble."""
     doc = QTextDocument()
     doc.setMarkdown(text)
     body = re.search(r"<body[^>]*>(.*)</body>", doc.toHtml(), re.S)
@@ -1147,7 +1265,7 @@ def _markdown_html(text: str) -> str:
 
 def _bubble(inner: str, colour: str, right: bool) -> str:
     """One chat message: a full-width row with the message in a coloured cell, pushed to the right (yours) or
-    left (Claude's) by an empty cell."""
+    left (the AI's) by an empty cell."""
     cell = f'<td bgcolor="{colour}" style="padding: 8px">{inner}</td>'
     gap = '<td width="18%"></td>'
     return (

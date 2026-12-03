@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 pytest.importorskip("orca")
-pytest.importorskip("anthropic")  # importing the agent package loads the planner
+pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 pytest.importorskip("pydantic")
 
 from agent.compiler import build_topology, compile_spec, run, vial_name  # noqa: E402
@@ -206,17 +206,12 @@ def test_rules_skip_light_vials_and_heat_codes_starting_with_10_hotter():
         "heat: grams < 10.0 -> skip"
     ]  # the first rule wins
     assert abs(ordinary["celsius"] - 40) <= 0.5 and "rules" not in ordinary
-    assert all(
-        peak(8, f"A{c}") < 41 for c in range(2, 13)
-    )  # never in a heater still at 80 C
     assert tens["code"].startswith("10") and abs(tens["celsius"] - 80) <= 0.5
     assert (
         tens["rules"] == ["heat: code starts with '10' -> celsius 80.0"]
         and peak(7, "A5") >= 79.5
     )
-    assert (
-        tens["cooled_to"] == 40
-    )  # cooled to the plan's lowest target before the next vial
+    assert "cooled_to" not in tens  # no cooling back down unless a plan asks for it
     assert all(r["status"] == "done" for r in results.values()) and len(results) == 24
     assert sim.admin({"cmd": "state"})["state"]["heater"]["state"] == "OFF"
 

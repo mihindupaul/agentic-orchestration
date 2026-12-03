@@ -9,6 +9,7 @@ from controller import (
     Controller,
     ControllerBusy,
     ControllerFault,
+    DeviceError,
     GripperEmpty,
     InvalidRequest,
     OperationError,
@@ -57,15 +58,12 @@ def test_operations_by_name():
         assert await ctl.run("scan") == {"code": "RACK001-A1"}
         await ctl.run("pick", where="scanner")
         await ctl.run("place", where="heater")
-        assert (await ctl.run("heat", celsius=40))["target"] == 40.0
-        assert (await ctl.run("temperature"))["state"] == "HEATING"
-        await sim.clock.sleep(60)
-        assert await ctl.run("temperature") == {
-            "celsius": 40.0,
-            "target": 40.0,
-            "state": "STABLE",
-            "stable": True,
-        }
+        reached = await ctl.run(
+            "heat", celsius=40
+        )  # returns on the heater's completion
+        assert reached["target"] == 40.0 and abs(reached["celsius"] - 40) <= 0.5
+        reading = await ctl.run("temperature")
+        assert reading["target"] == 40.0 and reading["state"] == "STABLE"
         assert await ctl.run("heater_off") == {}
         assert (await ctl.run("temperature"))["target"] is None
         await ctl.run("pick", where="heater")
@@ -124,6 +122,20 @@ def test_arm_fault_latches_until_cleared():
             await ctl.run("home")
         await ctl.clear_fault()
         assert await ctl.run("home") == {"at": "home"}
+
+    with_ctl(go)
+
+
+def test_a_heater_that_never_reaches_its_target_fails_the_heat_without_a_fault():
+    async def go(sim, ctl):
+        await ctl.run("pick", where="1 A1")
+        await ctl.run("place", where="heater")
+        sim.admin({"cmd": "inject", "fault": "heater_timeout"})
+        with pytest.raises(DeviceError, match="did not reach 60 C"):
+            await ctl.run("heat", celsius=60)
+        assert not ctl.fault  # the vial is safe in the well: nothing to clear
+        assert (await ctl.run("temperature"))["state"] == "HEATING"
+        assert (await ctl.run("heat", celsius=60))["target"] == 60.0  # one-shot
 
     with_ctl(go)
 

@@ -18,7 +18,7 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | Path | What | Read before changing it |
 |---|---|---|
 | `src/simulator/` | the device simulator (stdlib only) | `docs/assumptions.md` |
-| `src/controller/` | deck file, operations, the service (`make ctl`), the device shell (`make cli`) | its `README.md` |
+| `src/controller/` | deck file, operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
 | `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` | its `README.md` |
 | `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
@@ -39,10 +39,12 @@ until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well ->
 - Simulator: `make sim-up` (container + RViz) or `make sim` (headless); `make sim-reset` restores the demo deck
   (full racks in bays 3 and 2, empty rack in bay 8) without a restart. `SIM_HOST=<address>` points the targets at
   another simulator (a VM).
-- `make ctl` runs the controller service (`CTL_PORT`, default 8700); `make agent-ui` opens the agent's window;
-  `make cli` is the device shell (not while `make ctl` runs: one owner of the hardware).
-- The agent's API key is set in the window under ⚙ and kept with Qt's `QSettings` (outside the repo); an
-  exported `ANTHROPIC_API_KEY` is the fallback. Tests give the window a `QSettings` file of their own.
+- `make ctl` runs the controller service: the JSON API (`CTL_PORT`, default 8700) and the MCP endpoint where the
+  agent learns the cell (`MCP_PORT`, default 8710, `/mcp/`; `curl :8710/describe` to look); `make agent-ui` opens
+  the agent's window; `make cli` is the device shell (not while `make ctl` runs: one owner of the hardware).
+- The agent's model (`anthropic:...` or `google:...`, through Pydantic AI) and an API key per provider are set in
+  the window under ⚙ and kept with Qt's `QSettings` (outside the repo); exported `ANTHROPIC_API_KEY` /
+  `GEMINI_API_KEY` are the fallback. Tests give the window a `QSettings` file of their own.
 - After changing Python code, run `ruff format` with its default settings on the files you changed, not the
   whole tree (`ruff format <files>`). No linter is configured.
 
@@ -56,8 +58,9 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - `inject` a `fault` from `KNOWN_FAULTS` in `simulator/faults.py` (`scanner_noread`, `heater_timeout`,
   `heater_overshoot`, `balance_unstable`, `gripper_miss`, `gripper_slip`, `arm_collision`) with a `count`.
   Faults are one-shots consumed by the devices; `clear_faults` resets them.
-- Agent tests replace the API with a scripted stand-in client (`tests/agent/test_planner.py`): never make billed
-  API calls in tests. Window tests run headless (`QT_QPA_PLATFORM=offscreen`).
+- Agent tests replace the model with a scripted Pydantic AI `FunctionModel` (`Scripted` in
+  `tests/agent/test_planner.py`): never make billed API calls in tests. Window tests run headless
+  (`QT_QPA_PLATFORM=offscreen`).
 
 ## Rules
 - The workcell is a completely imaginary design made up for education, never a model of a real instrument (no
@@ -77,10 +80,14 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
   in `agent/scheduler/core.py` and the drivers in `cell.py` thin.
 - The agent plans only: the model outputs a `WorkflowSpec` (data, never code), plain code validates and compiles
   it, a person approves it, and no model is called while a plan runs.
-- Python >= 3.10; stdlib only for the simulator and the controller. Time-dependent tests use
+- The agent carries no description of the cell: what the cell is, its limits and its deck come from the
+  controller's MCP endpoint (`describe_cell`, `rack_inventory`). Cell facts go in `controller/cell.py`, not in
+  the agent or its prompt.
+- Python >= 3.10; stdlib only for the simulator. The controller's operations, devices and JSON API stay stdlib;
+  its MCP endpoint uses FastAPI, uvicorn and the official MCP SDK (`mcp`). Time-dependent tests use
   `Timing(time_scale=5000)`.
 - Every geometry or protocol guess is listed in `docs/assumptions.md`; add yours there.
-- Secrets stay out of the repository (the key lives in the user's Qt settings); never print or commit an API key.
+- Secrets stay out of the repository (keys live in the user's Qt settings); never print or commit an API key.
 
 ## Git
 Normal commits on `main` or a branch; no force-push or history rewrites. Ideas not yet planned: "Possible

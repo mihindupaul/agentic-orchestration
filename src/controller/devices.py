@@ -1,5 +1,6 @@
 """Async clients for the four device protocols. Only wire protocols are used here, never simulator
-internals, so the same clients can talk to real instruments that speak the same dialect.
+internals, so the same clients can talk to real instruments that speak the same dialect. The instruments are
+accept-then-complete (`InstrumentConn`); the arm queues its moves and `Sync()` waits for them.
 
 Every client can take a `trace(device, line_sent, reply)` callback; the CLI uses it to print exactly
 what crosses the wire."""
@@ -94,6 +95,113 @@ class LineConn:
             self._w = None
 
 
+class InstrumentConn:
+    """One TCP connection to an instrument (balance, scanner, heater), accept-then-complete: a request goes
+    out as `<id>,<command>`, the instrument answers `<id>,ACK` at once and `<id>,<reply>` when the command
+    finishes. Several requests can be in flight on the connection; a reader task hands each line to the
+    request with its id, so a slow command (a heat) never holds up a quick one (a temperature reading)."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        timeout_s: float = 30.0,
+        name: str = "device",
+        trace=None,
+        ack_s: float = 5.0,
+    ):
+        self.host, self.port, self.timeout_s, self.name, self.trace = (
+            host,
+            port,
+            timeout_s,
+            name,
+            trace,
+        )
+        self.ack_s = ack_s  # an instrument that does not even acknowledge in this time is not there
+        self._r = self._w = self._reader = None
+        self._n = 0
+        self._waiting: dict = {}  # id -> [ack future, completion future]
+
+    async def open(self) -> None:
+        try:
+            self._r, self._w = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port), 10.0
+            )
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise DeviceError(
+                f"{self.name}: cannot connect to {self.host}:{self.port} ({exc})",
+                "connect",
+            )
+        self._reader = asyncio.ensure_future(self._read())
+
+    @property
+    def is_open(self) -> bool:
+        return self._w is not None and not self._w.is_closing()
+
+    async def _read(self) -> None:
+        try:
+            while line := await self._r.readline():
+                rid, _, reply = line.decode(errors="ignore").strip().partition(",")
+                futures = self._waiting.get(rid)
+                if futures is None:
+                    continue  # a late line for a request that was given up on
+                ack, done = futures
+                if not ack.done():
+                    ack.set_result(True)
+                if reply != "ACK" and not done.done():
+                    done.set_result(reply)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            if self._w is not None:
+                self._w.close()  # no more replies can come: no longer open
+            for futures in self._waiting.values():  # wake whoever still waits
+                for f in futures:
+                    if not f.done():
+                        f.set_exception(DeviceTimeout(f"{self.name}: connection lost"))
+                        break
+
+    async def ask(self, text: str, timeout_s: float | None = None) -> str:
+        """Send `text` and return the instrument's completion reply (without the id)."""
+        if not self.is_open:
+            raise DeviceError(f"{self.name}: not connected", "not_connected")
+        self._n += 1
+        rid = str(self._n)
+        loop = asyncio.get_running_loop()
+        ack, done = loop.create_future(), loop.create_future()
+        self._waiting[rid] = [ack, done]
+        try:
+            self._w.write(f"{rid},{text}\n".encode())
+            await self._w.drain()
+            try:
+                await asyncio.wait_for(ack, self.ack_s)
+            except asyncio.TimeoutError:
+                raise DeviceTimeout(f"{self.name}: {text!r} was not acknowledged")
+            try:
+                reply = await asyncio.wait_for(done, timeout_s or self.timeout_s)
+            except asyncio.TimeoutError:
+                raise DeviceTimeout(f"{self.name}: {text!r} did not complete")
+        except (ConnectionError, OSError) as exc:
+            raise DeviceTimeout(f"{self.name}: connection lost during {text!r} ({exc})")
+        finally:
+            del self._waiting[rid]
+        if self.trace:
+            self.trace(self.name, text, reply)
+        return reply
+
+    async def close(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            self._reader = None
+        if self._w is not None:
+            self._w.close()
+            try:
+                await self._w.wait_closed()
+            except (ConnectionError, OSError):
+                pass
+            self._w = None
+
+
 class ArmClient:
     """DOBOT-style command set. Motion is queued by the arm; `sync()` waits for it to finish."""
 
@@ -178,7 +286,7 @@ class ArmClient:
 
 class BalanceClient:
     def __init__(self, host: str, port: int, timeout_s: float = 60.0, trace=None):
-        self.conn = LineConn(host, port, timeout_s, "balance", trace)
+        self.conn = InstrumentConn(host, port, timeout_s, "balance", trace)
 
     async def connect(self) -> None:
         await self.conn.open()
@@ -204,7 +312,7 @@ class BalanceClient:
 
 class ScannerClient:
     def __init__(self, host: str, port: int, timeout_s: float = 30.0, trace=None):
-        self.conn = LineConn(host, port, timeout_s, "scanner", trace)
+        self.conn = InstrumentConn(host, port, timeout_s, "scanner", trace)
 
     async def connect(self) -> None:
         await self.conn.open()
@@ -226,10 +334,10 @@ class ScannerClient:
 
 
 class HeaterClient:
-    """Heated well: SET,<celsius> / OFF / TEMP / STATUS."""
+    """Heated well: HEAT,<celsius> / OFF / TEMP / STATUS."""
 
     def __init__(self, host: str, port: int, timeout_s: float = 30.0, trace=None):
-        self.conn = LineConn(host, port, timeout_s, "heater", trace)
+        self.conn = InstrumentConn(host, port, timeout_s, "heater", trace)
 
     async def connect(self) -> None:
         await self.conn.open()
@@ -240,11 +348,13 @@ class HeaterClient:
     async def status(self) -> str:
         return await self.conn.ask("STATUS")
 
-    async def set(self, celsius: float) -> float:
-        """Start heating toward `celsius`; returns the accepted target. Does not wait for it."""
-        r = await self.conn.ask(f"SET,{_num(celsius)}")
-        if r.startswith("OK,"):
-            return float(r[3:])
+    async def heat(self, celsius: float, timeout_s: float = 600.0) -> float:
+        """Heat toward `celsius` and wait for the heater's completion: it replies once the well is stable at
+        the target. Returns the temperature then. The heater gives up first (ERR,TIMEOUT); `timeout_s` only
+        catches a heater that never answers."""
+        r = await self.conn.ask(f"HEAT,{_num(celsius)}", timeout_s=timeout_s)
+        if r.startswith("OK,REACHED,"):
+            return float(r.split(",")[2])
         raise DeviceError(f"heater: {r}", r.split(",")[-1])
 
     async def off(self) -> None:

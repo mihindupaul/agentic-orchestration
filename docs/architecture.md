@@ -6,7 +6,7 @@ neighbours:
 ```
  host (Mac or Linux)                                                   container or VM
  ─────────────────────────────────────────────────────────────────    ────────────────────────
- agent        request -> Claude (plans only) -> WorkflowSpec (data)
+ agent        request -> AI (plans only) -> WorkflowSpec (data)
                 -> validator (the deck) -> a person approves
                 -> compiler -> Orca workflow
  agent/scheduler  Orca schedules one thread per vial over the arm
@@ -26,19 +26,23 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
   hardware these would be taught positions. `simulator/config.py` is the physical truth; a test keeps the two
   in step.
 - `operations.py`: labware operations from device commands: `pick("3 A1")`, `place("scanner")`, `scan`, `weigh`,
-  `heat` (starts heating and returns), `temperature`, `heater_off`.
+  `heat` (returns when the heater reports the target reached), `temperature`, `heater_off`.
 - `controller.py`: the service and the one owner of the hardware: one operation per piece of hardware at a time
   (a second request is refused, not queued) and a fault latch (arm fault, lost reply or lost vial: everything is
   refused until `clear_fault`). It makes no decisions about samples.
 - `api.py`: newline-delimited JSON on :8700, e.g. `{"cmd": "pick", "where": "3 A1"}` -> `{"ok": true, ...}`.
+- `cell.py` + `mcp_server.py`: the cell describes itself. An MCP endpoint (FastAPI, official MCP SDK) on :8710
+  in the same process publishes `describe_cell` (bays and rack geometry from the deck file, instruments, steps
+  and their limits) and `rack_inventory`; the planning agent takes its knowledge of the cell from there.
 - `cli.py`: an interactive shell straight to the devices, for learning and debugging.
 
 **Rack jobs are workflows, not controller code.** Which vials, in what order, how many scan retries, what to do
 with a vial that will not read: an Orca workflow composes these from the controller's operations.
 
-**Planning agent** (`agent`): Claude, through the SDK's tool runner, looks at the cell and the deck with tools and
-hands in a `WorkflowSpec`: processes built from a fixed menu of steps (scan, weigh, heat), per-vial rules,
-destination wells, transit wells for swaps and routes decided mid-flight. The model never writes code. Plain code
+**Planning agent** (`agent`): an AI model (Claude by default, or Gemini), through Pydantic AI's agent loop, looks
+at the cell and the deck with the tools the controller publishes over MCP (it carries no description of the
+cell itself) and hands in a `WorkflowSpec`: processes built from a fixed menu of steps
+(scan, weigh, heat), per-vial rules, destination wells, transit wells for swaps and routes decided mid-flight. The model never writes code. Plain code
 does everything that has to be right: the validator checks the spec against the live deck, a person approves it,
 and the compiler builds the Orca topology and workflow and runs it. Per-vial decisions are made in plain code
 inside each vial's thread while it runs; no model is called during a run. A PySide6 window (Describe > Run) is

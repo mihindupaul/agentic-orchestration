@@ -5,7 +5,7 @@ import json
 import pytest
 
 pytest.importorskip("pydantic")
-pytest.importorskip("anthropic")  # importing the agent package loads the planner
+pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 from agent.inventory import ALL_WELLS, DemoInventory  # noqa: E402
 from agent.spec import WorkflowSpec  # noqa: E402
 from agent.validator import validate  # noqa: E402
@@ -80,17 +80,18 @@ def test_two_processes_may_not_share_vials_or_destination_wells():
     ]
 
 
-def test_submit_workflow_returns_deck_errors_for_claude_to_fix():
+def test_submit_workflow_returns_deck_errors_for_the_ai_to_fix():
+    from pydantic_ai import ModelRetry
+
     from agent.tools import PlanBox, make_tools
 
     box = PlanBox()
     submit = {
-        t.name: t
+        t.name: t.function
         for t in make_tools(DemoInventory({3: list(ALL_WELLS), 8: ["C1"]}), box)
     }["submit_workflow"]
-    plan = json.loads(spec(("a", 3, "C", 8)).model_dump_json())
-    with pytest.raises(Exception, match="hold a vial the plan does not move away"):
-        submit.call(plan)
+    with pytest.raises(ModelRetry, match="hold a vial the plan does not move away"):
+        submit(spec(("a", 3, "C", 8)))
     assert box.spec is None
 
 

@@ -12,10 +12,12 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# the controller's MCP endpoint (make ctl serves it on :8710): FastAPI, uvicorn and the official MCP SDK
+controller = ["fastapi>=0.110", "uvicorn>=0.29", "mcp>=1.9"]
 # Orca and its driver layer are installed from the Cheshire Labs repositories, see docs/orca-integration.md
 orca = []
-# the planning agent (src/agent): the Claude API SDK and Pydantic for the workflow spec
-agent = ["anthropic>=1.0", "pydantic>=2"]
+# the planning agent (src/agent): Pydantic AI (Claude, Gemini or local Ollama models) and Pydantic for the workflow spec
+agent = ["pydantic-ai-slim[anthropic,google,openai,mcp]>=1", "pydantic>=2"]
 # the agent's desktop window (python -m agent.ui)
 ui = ["PySide6>=6.6"]
 

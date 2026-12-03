@@ -1,7 +1,7 @@
 """controller: run the controller service, or send it one request.
 
-python -m controller serve  [--sim-host H] [--deck FILE] [--api-port 8700]
-python -m controller status
+python -m controller serve  [--sim-host H] [--deck FILE] [--api-port 8700] [--mcp-port 8710]
+python -m controller status              python -m controller do describe
 python -m controller do pick 3 A1        python -m controller do place scanner
 python -m controller do scan             python -m controller do heat 60
 python -m controller do temperature      python -m controller do heater_off
@@ -20,14 +20,20 @@ from .errors import ControllerError
 
 
 async def _serve(a) -> None:
+    from .mcp_server import server_for
+
     ctl = await Controller(a.sim_host, deck=Deck.load(a.deck)).start()
     server = await serve(ctl, a.api_host, a.api_port)
+    mcp, sock = server_for(
+        ctl, a.api_host, a.mcp_port
+    )  # in this process: one owner of the hardware
     print(
-        f"the controller API on {a.api_host}:{a.api_port}, devices on {a.sim_host}",
+        f"the controller API on {a.api_host}:{a.api_port}, MCP on "
+        f"http://{a.api_host}:{a.mcp_port}/mcp/, devices on {a.sim_host}",
         flush=True,
     )
     async with server:
-        await server.serve_forever()
+        await asyncio.gather(server.serve_forever(), mcp.serve(sockets=[sock]))
 
 
 def _request(words: list) -> dict:
@@ -64,6 +70,7 @@ def main() -> None:
     ap.add_argument("--deck", help="deck file (default: the packaged workcell deck)")
     ap.add_argument("--api-host", default="127.0.0.1")
     ap.add_argument("--api-port", type=int, default=8700)
+    ap.add_argument("--mcp-port", type=int, default=8710)
     a = ap.parse_args()
     if a.cmd == "do" and not a.words:
         ap.error("do needs an operation, e.g. do pick 3 A1")

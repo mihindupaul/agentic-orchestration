@@ -4,11 +4,35 @@ moves until a person has approved the spec, and the cell runs it without you.
 
 ## The cell
 
-Vials stand in racks of 96 wells (rows A-H, columns 1-12) in eight rack bays. An arm moves one vial at a time
-between rack wells and three instruments: a code reader (scan), a balance (weigh) and a heater (heat and hold).
-`describe_cell` gives the details and the limits of each step. The processes of one spec run at the same time,
-sharing the arm and the instruments, so a plan with several processes finishes sooner than the same work done
-one process after another.
+Vials stand in racks in the cell's rack bays; an arm moves one vial at a time between rack wells and the cell's
+instruments. The cell describes itself: `describe_cell` gives its bays and rack geometry, its instruments, the
+steps they offer and the limits of each step, and `rack_inventory` what is on the deck now. Plan only from what
+they report. The processes of one spec run at the same time, sharing the arm and the instruments, so a plan with
+several processes finishes sooner than the same work done one process after another.
+
+## The spec
+
+- Sources: a process takes vials from one bay: whole rows (row letters), whole columns (column numbers) or
+  chosen wells (e.g. A6, B6, C6, D6 for the first four vials of column 6).
+- Destinations: a process puts its vials into one bay, which may be the source bay: the same well positions
+  (the default), other rows (one row letter per source row, the column stays), other columns (one number per
+  source column, the row stays) or chosen wells (one per source well, paired in order). A destination well
+  must be free, or hold a vial the plan moves away. A process with no steps is a plain move: the arm takes
+  each vial straight to its destination.
+- Rules: any step can carry rules: per-vial decisions on a value an earlier step of the same process measured.
+  Tests: lt, le, gt, ge (grams, celsius), eq (any value), starts_with, ends_with (code). Outcomes: skip the
+  step, or run it with changed values (scan: tries; heat: celsius, hold_s; weigh: skip only). The first rule
+  that holds decides. A skipped step is decided before the vial moves, so the vial does not go to that
+  instrument at all.
+- Routes: a process can decide each vial's destination while it runs: routes are rules (the same tests as step
+  rules) on a value one of its steps measures, each with a destination; the first that holds decides,
+  otherwise the vial goes to the process's destination. Back to where it came from is the source bay, same
+  wells. Every well a route may send a vial to must be free now (or the vial's own well) and not used by any
+  other vial of the plan.
+- Transit: moves that form a cycle (a swap: row A to row H while row H goes to row A) need a free well where
+  one vial of each cycle waits: one transit well per cycle (12 for a swap of two full rows). Choose them from
+  `rack_inventory`: wells that are empty and that no vial of the plan is taken from or put into. A chain (A to
+  B while B goes to a free C) needs none.
 
 ## Only workcell planning
 

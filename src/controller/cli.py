@@ -180,9 +180,9 @@ class WorkcellShell(cmd.Cmd):
         self.say(f"code: {code}" if code else "scan failed: no read")
 
     def do_heat(self, arg):
-        """heat <C>            Start heating the heater well (25-100 C). Returns at once; check with `temp`."""
+        """heat <C>            Heat the heater well (25-100 C); returns when the heater reports it stable there."""
         r = self.do(self.cell.heat(float(arg)))
-        self.say(f"heating to {r['target']:g} C, now {r['celsius']:.1f} C")
+        self.say(f"reached {r['target']:g} C (now {r['celsius']:.1f} C)")
 
     def do_temp(self, _):
         """temp                Heater temperature, target and state (OFF, HEATING or STABLE)."""

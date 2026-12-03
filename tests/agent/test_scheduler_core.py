@@ -85,11 +85,9 @@ async def vial_job(
         grams = (await core.execute("weigh"))["grams"]
         await core.execute("pick", {"where": "balance"})
         await core.execute("place", {"where": "heater"})
-        await core.execute("heat", {"celsius": 40})
-        while not (await core.execute("temperature"))[
-            "stable"
-        ]:  # waiting is the workflow's choice
-            await asyncio.sleep(0.002)
+        await core.execute(
+            "heat", {"celsius": 40}
+        )  # returns once the heater has reached it
         await core.execute("heater_off")
         await core.execute("pick", {"where": "heater"})
         await core.execute("place", {"where": f"{dst_bay} {well}"})

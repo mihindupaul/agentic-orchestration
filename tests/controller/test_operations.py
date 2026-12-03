@@ -60,13 +60,9 @@ def test_one_tube_scan_weigh_heat():
         grams = await cell.weigh()
         await cell.pick("balance")
         await cell.place("heater")
-        started = await cell.heat(45)
-        assert (
-            started["target"] == 45.0 and started["celsius"] < 45
-        )  # returns at once, no waiting
-        while not (await cell.temperature())["stable"]:
-            await sim.clock.sleep(1)
-        assert abs((await cell.temperature())["celsius"] - 45) <= 0.5
+        reached = await cell.heat(45)  # returns on the heater's completion
+        assert reached["target"] == 45.0 and abs(reached["celsius"] - 45) <= 0.5
+        assert (await cell.temperature())["stable"]
         await cell.heater_off()
         await cell.pick("heater")
         await cell.place("8 D5")

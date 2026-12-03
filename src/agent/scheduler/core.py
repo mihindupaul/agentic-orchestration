@@ -6,8 +6,8 @@ a code will not read. Nothing here sequences vials.
 
 Outcomes are split the way a workflow needs them:
   - results it can branch on come back as data: a no-read (`code` is None), a heater that has not
-    settled yet (`stable` False), a pick that found no vial (`picked` False). `heat` only starts heating:
-    waiting for the temperature is the workflow's decision;
+    settled yet (`stable` False), a pick that found no vial (`picked` False). `heat` returns when the
+    heater reports the target reached (its completion); how long to hold it there is the workflow's decision;
   - CoreRefused: nothing happened, the station is busy or faulted;
   - CoreRejected: the request can never work as written (no such bay, nothing to place);
   - CoreFailed: something went wrong in the cell (vial lost, arm fault) and an operator is needed;
