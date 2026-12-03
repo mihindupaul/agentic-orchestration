@@ -35,8 +35,11 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ROW_LETTERS = "ABCDEFGH"
-COLUMNS = range(1, 13)
+# What belongs to the cell (its bays, the racks in them, what each operation takes and returns, and the limits)
+# is not written here: the spec only has the shape of a plan. The validator checks a spec against the cell's
+# published capability model, so a different deck or instrument needs no change in this file. What is the
+# agent's own stays here: the step menu (each step is built on the controller operation of the same name), how
+# many times a scan is tried, how long a heat is held, rules and routes.
 
 
 class _Strict(BaseModel):
@@ -50,12 +53,8 @@ class _Strict(BaseModel):
 # one comparison from a fixed list; the compiler evaluates it while the vial is processed. The model never
 # writes code.
 
-MEASURED_BY = {
-    "code": "scan",
-    "read": "scan",
-    "grams": "weigh",
-    "celsius": "heat",
-}  # value -> step that measures it
+# Values a step adds on top of its operation's declared results: read, whether the scan's code came back.
+DERIVED = {"read": ("code", "boolean")}  # value -> (the result it comes from, its type)
 NUMBER_TESTS, TEXT_TESTS = ("lt", "le", "gt", "ge"), ("starts_with", "ends_with")
 COMPARE = {
     "lt": operator.lt,
@@ -71,38 +70,43 @@ COMPARE = {
 class Condition(_Strict):
     """A test on a value an earlier step measured for this vial. Give exactly one comparison."""
 
-    value: Literal["code", "read", "grams", "celsius"] = Field(
-        description="code (text) and read (true/false) from scan, grams from weigh, celsius from heat."
+    value: str = Field(
+        description="A value an earlier step measured: one of the results its operation returns (describe_cell "
+        "lists them, e.g. the scan's code or the weigh's grams), or read (true/false: the scan's code came back)."
     )
-    lt: float | None = Field(None, description="value < this (grams, celsius)")
-    le: float | None = Field(None, description="value <= this (grams, celsius)")
-    gt: float | None = Field(None, description="value > this (grams, celsius)")
-    ge: float | None = Field(None, description="value >= this (grams, celsius)")
+    lt: float | None = Field(None, description="value < this (a number)")
+    le: float | None = Field(None, description="value <= this (a number)")
+    gt: float | None = Field(None, description="value > this (a number)")
+    ge: float | None = Field(None, description="value >= this (a number)")
     eq: bool | float | str | None = Field(
         None, description="value == this (any value; read takes true/false)"
     )
-    starts_with: str | None = Field(None, description="code starts with this text")
-    ends_with: str | None = Field(None, description="code ends with this text")
+    starts_with: str | None = Field(None, description="text starts with this")
+    ends_with: str | None = Field(None, description="text ends with this")
 
     @model_validator(mode="after")
-    def _one_fitting_comparison(self) -> "Condition":
+    def _one_comparison(self) -> "Condition":
         given = self.comparisons()
         if len(given) != 1:
             raise ValueError(
                 f"give exactly one comparison, got {len(given)} ({', '.join(given) or 'none'})"
             )
-        ((test, target),) = given.items()
-        if test in NUMBER_TESTS and self.value not in ("grams", "celsius"):
-            raise ValueError(f"{test} compares numbers; {self.value} is not a number")
-        if test in TEXT_TESTS and self.value != "code":
-            raise ValueError(f"{test} compares text; only code is text")
-        if test == "eq":
-            kind = {"code": str, "read": bool}.get(self.value, float)
-            if isinstance(target, bool) != (kind is bool) or (
-                kind is str and not isinstance(target, str)
-            ):
-                raise ValueError(f"eq on {self.value} needs a {kind.__name__}")
         return self
+
+    def fits(self, kind: str) -> str | None:
+        """Why this comparison does not fit a value of type `kind` (number, text or boolean), or None."""
+        ((test, target),) = self.comparisons().items()
+        if test in NUMBER_TESTS and kind != "number":
+            return f"{test} compares numbers; {self.value} is {kind}"
+        if test in TEXT_TESTS and kind != "text":
+            return f"{test} compares text; {self.value} is {kind}"
+        if test == "eq":
+            want = {"text": str, "boolean": bool}.get(kind, float)
+            if isinstance(target, bool) != (want is bool) or (
+                want is str and not isinstance(target, str)
+            ):
+                return f"eq on {self.value} needs a {kind}"
+        return None
 
     def comparisons(self) -> dict:
         return {
@@ -128,12 +132,15 @@ class Condition(_Strict):
         return f"{self.value} {symbol} {target!r}"
 
 
+CELL_LIMITS = "within the operation's limits that describe_cell lists"
+
+
 class ScanChange(_Strict):
     tries: int = Field(ge=1, le=10)
 
 
 class HeatChange(_Strict):
-    celsius: float | None = Field(None, ge=25, le=100)
+    celsius: float | None = Field(None, description=CELL_LIMITS)
     hold_s: float | None = Field(None, ge=0, le=3600)
 
     @model_validator(mode="after")
@@ -167,12 +174,13 @@ RULES_HELP = (
 
 
 # ----------------------------------------------------------------------------------------- steps
-# The step menu. The agent can only combine these; adding a capability means adding a class here
-# (and a compiler builder, and a check in the validator).
+# The step menu. The agent can only combine these. Each step is built on the controller operation of the same
+# name (`op`), runs at the instrument that offers it, and records the results the operation declares. A step's
+# field named like a parameter of its operation (heat: celsius) is checked against the declared parameter.
 
 
 class Scan(_Strict):
-    """Read the vial's 2D code in the code reader."""
+    """Read the vial's code (the scan operation, at the instrument that offers it); retried while it does not read."""
 
     op: Literal["scan"]
     tries: int = Field(
@@ -185,19 +193,17 @@ class Scan(_Strict):
 
 
 class Weigh(_Strict):
-    """Weigh the vial on the balance."""
+    """Weigh the vial (the weigh operation, at the instrument that offers it)."""
 
     op: Literal["weigh"]
     rules: list[WeighRule] = Field(default_factory=list, description=RULES_HELP)
 
 
 class Heat(_Strict):
-    """Heat the vial in the heater well, then hold it at temperature."""
+    """Heat the vial (the heat operation, at the instrument that offers it), then hold it at temperature."""
 
     op: Literal["heat"]
-    celsius: float = Field(
-        ge=25, le=100, description="Target temperature, 25 to 100 C."
-    )
+    celsius: float = Field(description=f"Target temperature in C, {CELL_LIMITS}.")
     hold_s: float = Field(
         ge=0, le=3600, description="Seconds to hold at temperature once stable."
     )
@@ -219,21 +225,24 @@ def decide(step, measured: dict):
 
 # ----------------------------------------------------------------------------------------- places
 
-WELL_PATTERN = re.compile(r"^[A-H](1[0-2]|[1-9])$")
+WELL_PATTERN = re.compile(
+    r"^[A-Z][0-9]{1,2}$"
+)  # the shape of a well name; the rack decides which exist
+BAY = "Rack bay: one of the bays describe_cell lists."
 
 
 class Source(_Strict):
     """Where the vials come from, in one rack bay: whole rows, whole columns, or chosen wells. Give exactly one."""
 
-    bay: int = Field(ge=1, le=8, description="Rack bay, 1 to 8.")
+    bay: int = Field(description=BAY)
     rows: str | None = Field(
         None,
-        pattern="^[A-H]+$",
-        description='Whole rows: row letters, e.g. "CE" for rows C and E (12 wells each).',
+        pattern="^[A-Z]+$",
+        description='Whole rows: row letters, e.g. "CE" for rows C and E.',
     )
     columns: list[int] | None = Field(
         None,
-        description="Whole columns: column numbers 1-12, e.g. [1, 12] (8 wells each).",
+        description="Whole columns: column numbers, e.g. [1, 12].",
     )
     wells: list[str] | None = Field(
         None,
@@ -248,36 +257,39 @@ class Source(_Strict):
             raise ValueError(
                 f"give exactly one of rows, columns or wells, got {len(given)} ({', '.join(given) or 'none'})"
             )
+        if self.rows and len(set(self.rows)) < len(self.rows):
+            raise ValueError("rows: each row once")
         if self.columns and (
-            any(not 1 <= c <= len(COLUMNS) for c in self.columns)
+            any(c < 1 for c in self.columns)
             or len(set(self.columns)) < len(self.columns)
         ):
-            raise ValueError(f"columns are 1 to {len(COLUMNS)}, each once")
+            raise ValueError("columns: numbers from 1, each once")
         if self.wells:
             self.wells = [w.upper() for w in self.wells]
             bad = [w for w in self.wells if not WELL_PATTERN.match(w)]
             if bad or len(set(self.wells)) < len(self.wells):
                 raise ValueError(
-                    f"wells are A1 to H12, each once (not: {', '.join(bad) or 'a repeat'})"
+                    f"wells are names like A1, each once (not: {', '.join(bad) or 'a repeat'})"
                 )
         return self
 
-    def positions(self) -> list[str]:
-        """Every well this source takes, in order: row by row (C1..C12, E1..E12), column by column (A1..H1,
-        A12..H12), or as listed."""
+    def positions(self, rack) -> list[str]:
+        """Every well this source takes from `rack` (the rack standing in its bay), in order: row by row (C1..C12,
+        E1..E12), column by column (A1..H1, A12..H12), or as listed."""
         if self.rows:
-            return [f"{row}{col}" for row in self.rows for col in COLUMNS]
+            return [f"{row}{col}" for row in self.rows for col in rack.columns]
         if self.columns:
-            return [f"{row}{col}" for col in self.columns for row in ROW_LETTERS]
+            return [f"{row}{col}" for col in self.columns for row in rack.row_letters]
         return list(self.wells)
 
-    def groups(self) -> list[tuple[str, list[str]]]:
+    def groups(self, rack) -> list[tuple[str, list[str]]]:
         """The wells in the groups a person named: ("row C", [...]), ("column 6", [...]) or ("wells", [...])."""
         if self.rows:
-            return [(f"row {r}", [f"{r}{c}" for c in COLUMNS]) for r in self.rows]
+            return [(f"row {r}", [f"{r}{c}" for c in rack.columns]) for r in self.rows]
         if self.columns:
             return [
-                (f"column {c}", [f"{r}{c}" for r in ROW_LETTERS]) for c in self.columns
+                (f"column {c}", [f"{r}{c}" for r in rack.row_letters])
+                for c in self.columns
             ]
         return [("wells " + ", ".join(self.wells), list(self.wells))]
 
@@ -293,10 +305,10 @@ class Destination(_Strict):
     """Where the vials end up: a rack bay (the same one is allowed) and which wells. Give at most one of rows,
     columns or wells; with none, each vial goes to the same well position it came from."""
 
-    bay: int = Field(ge=1, le=8, description="Rack bay, 1 to 8; may be the source bay.")
+    bay: int = Field(description=f"{BAY} May be the source bay.")
     rows: str | None = Field(
         None,
-        pattern="^[A-H]+$",
+        pattern="^[A-Z]+$",
         description=(
             "For a source given as rows: one row letter per source row, in order; each vial keeps its column. "
             'Source rows "A" with destination rows "H" moves A1 to H1, A2 to H2, ...'
@@ -325,13 +337,13 @@ class Destination(_Strict):
             raise ValueError(
                 f"give at most one of rows, columns or wells, got {', '.join(given)}"
             )
-        if self.columns and any(not 1 <= c <= len(COLUMNS) for c in self.columns):
-            raise ValueError(f"columns are 1 to {len(COLUMNS)}")
+        if self.columns and any(c < 1 for c in self.columns):
+            raise ValueError("columns: numbers from 1")
         if self.wells:
             self.wells = [w.upper() for w in self.wells]
             bad = [w for w in self.wells if not WELL_PATTERN.match(w)]
             if bad:
-                raise ValueError(f"wells are A1 to H12 (not: {', '.join(bad)})")
+                raise ValueError(f"wells are names like A1 (not: {', '.join(bad)})")
         return self
 
     def describe(self) -> str:
@@ -347,7 +359,7 @@ class Destination(_Strict):
 class TransitWell(_Strict):
     """A free well where a vial waits while the vial in its destination moves out (a swap)."""
 
-    bay: int = Field(ge=1, le=8, description="Rack bay, 1 to 8.")
+    bay: int = Field(description=BAY)
     well: str = Field(
         pattern=WELL_PATTERN.pattern, description='A free well, e.g. "E1".'
     )
@@ -395,28 +407,6 @@ class Process(_Strict):
     )
 
     @model_validator(mode="after")
-    def _rules_test_values_measured_before(self) -> "Process":
-        """A rule can only test what an earlier step of this process measures: no grams before a weigh."""
-        for i, step in enumerate(self.steps):
-            earlier = {s.op for s in self.steps[:i]}
-            for rule in step.rules:
-                needed = MEASURED_BY[rule.when.value]
-                if needed not in earlier:
-                    raise ValueError(
-                        f"step {i} ({step.op}): a rule tests {rule.when.value}, which only a {needed} "
-                        f"step measures, and there is no {needed} before it"
-                    )
-        ops = {s.op for s in self.steps}
-        for i, route in enumerate(self.routes):
-            needed = MEASURED_BY[route.when.value]
-            if needed not in ops:
-                raise ValueError(
-                    f"route {i}: tests {route.when.value}, which only a {needed} step measures, and the "
-                    f"process has no {needed} step"
-                )
-        return self
-
-    @model_validator(mode="after")
     def _destinations_fit_source(self) -> "Process":
         for name, dst in [("destination", self.destination)] + [
             (f"route {i}", r.then) for i, r in enumerate(self.routes)
@@ -438,34 +428,31 @@ class Process(_Strict):
                         f"{name}: destination {kind} must name one {unit} per source {unit}: "
                         f"{len(getattr(self.source, kind))} source, {len(getattr(dst, kind))} destination"
                     )
-            targets = [w for _, w in self.pairs(dst)]
-            if len(set(targets)) < len(targets):
-                raise ValueError(
-                    f"{name}: two vials would go into the same destination well"
-                )
         return self
 
-    def pairs(self, destination: Destination | None = None) -> list[tuple[str, str]]:
-        """(source well, destination well) for every well the source takes, in the source's order, for
-        `destination` (default: the process's own)."""
+    def pairs(
+        self, rack, destination: Destination | None = None
+    ) -> list[tuple[str, str]]:
+        """(source well, destination well) for every well the source takes from `rack` (the rack in the source
+        bay), in the source's order, for `destination` (default: the process's own)."""
         src, dst = self.source, destination or self.destination
         if dst.rows:
             to_row = dict(zip(src.rows, dst.rows))
-            return [(w, to_row[w[0]] + w[1:]) for w in src.positions()]
+            return [(w, to_row[w[0]] + w[1:]) for w in src.positions(rack)]
         if dst.columns:
             to_col = dict(zip(src.columns, dst.columns))
-            return [(w, f"{w[0]}{to_col[int(w[1:])]}") for w in src.positions()]
+            return [(w, f"{w[0]}{to_col[int(w[1:])]}") for w in src.positions(rack)]
         if dst.wells:
             return list(zip(src.wells, dst.wells))
-        return [(w, w) for w in src.positions()]
+        return [(w, w) for w in src.positions(rack)]
 
     def candidates(self) -> list[Destination]:
         """Every destination a vial of this process may end in: the routes' and the default one."""
         return [r.then for r in self.routes] + [self.destination]
 
-    def target(self, well: str, destination: Destination) -> tuple[int, str]:
+    def target(self, rack, well: str, destination: Destination) -> tuple[int, str]:
         """(bay, well) where the vial from source `well` ends when it goes to `destination`."""
-        return destination.bay, dict(self.pairs(destination))[well]
+        return destination.bay, dict(self.pairs(rack, destination))[well]
 
 
 def decide_route(process: Process, measured: dict):

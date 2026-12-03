@@ -33,7 +33,7 @@ class Workcell:
     async def connect(
         cls, host: str, ports: dict | None = None, deck: Deck | None = None, trace=None
     ) -> "Workcell":
-        return cls(await Devices(host, ports, trace).connect(), deck or Deck.load())
+        return cls(await Devices(host, ports, trace).connect(), deck or Deck.default())
 
     async def close(self) -> None:
         await self.dev.close()

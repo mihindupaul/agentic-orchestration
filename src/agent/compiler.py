@@ -1,11 +1,16 @@
 """The compiler: a WorkflowSpec in, an Orca system that runs it out. No model involved: plain, tested code.
 
-The compiler builds an Orca topology and workflow from data, not from a file per job:
+The compiler builds an Orca topology and workflow from data, not from a file per job. The cell's side, the arm
+and the instruments with their drivers, is the driver layer (scheduler/cell.py): built once from the
+controller's declaration when the connection is made, and only used here, never created or changed. A step uses
+the instrument that offers its operation (scan, weigh, heat); a plan that needs an operation no instrument
+offers does not compile.
 
   spec                          Orca
   ---------------------------   ---------------------------------------------------------------------------
-  the wells it uses             the topology: just those rack wells (source, destination and transit wells;
-                                layout() in cell.py), the arm, the code reader, the balance and the heater
+  the wells it uses             the topology: the layer's arm and instruments, plus just those rack wells
+                                (source, destination and transit wells), placed with the plan's rack
+                                (labware.py) in the layer's bays
   one vial (a well of a source  one thread: starts at its source well (MANUAL_PLACE), ends at its destination
   row)                          well (LEAVE_IN_PLACE)
   the process's steps           the thread's method: one action per step, at that step's instrument
@@ -49,24 +54,24 @@ from orca.workflow_models.workflow_templates import WorkflowTemplate
 
 from .scheduler.cell import (
     VIAL_TYPE,
-    Balance,
-    CellArm,
-    CodeReader,
-    Heater,
-    layout,
+    DriverLayer,
+    Instrument,
+    rack_positions,
     well_position,
 )
 from .scheduler.core import ControllerConfig
-from controller.deck import Deck
 
-from .spec import Heat, Process, Scan, Weigh, WorkflowSpec, decide, decide_route
-from .validator import Report, cycles
-
-INSTRUMENT = {
-    Scan: "code_reader",
-    Weigh: "balance",
-    Heat: "heater",
-}  # step -> the Orca device it runs at
+from .spec import (
+    DERIVED,
+    Heat,
+    Process,
+    Scan,
+    Weigh,
+    WorkflowSpec,
+    decide,
+    decide_route,
+)
+from .validator import Report
 
 
 @dataclass
@@ -74,8 +79,12 @@ class CompiledPlan:
     spec: WorkflowSpec
     topology: Topology
     workflow: WorkflowTemplate
-    config: ControllerConfig
+    layer: DriverLayer
     results: dict = field(default_factory=dict)  # vial name -> what its actions found
+
+    @property
+    def config(self) -> ControllerConfig:
+        return self.layer.config
 
 
 def vial_name(bay: int, well: str) -> str:
@@ -83,40 +92,34 @@ def vial_name(bay: int, well: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------- topology
-def build_topology(
-    spec: WorkflowSpec, config: ControllerConfig | None = None, deck: Deck | None = None
-) -> Topology:
-    """The cell as Orca sees it, with rack positions only for the wells the plan uses: each source well, its
-    destination well and the transit wells.
+def build_topology(spec: WorkflowSpec, layer: DriverLayer, report: Report) -> Topology:
+    """The cell as Orca sees it: the layer's arm and instruments, with rack positions only for the wells the plan
+    uses (the validator's `report` has resolved them): each vial's source and destination well, every well a
+    route may send it to, and the transit wells.
     (Orca builds a route between every pair of positions, so fewer positions build much faster.)"""
-    config = config or ControllerConfig.from_env()
     used = {(t.bay, t.well) for t in spec.transit}
     for p in spec.processes:
-        for well, _ in p.pairs():
-            used |= {(p.source.bay, well)} | {
-                p.target(well, dst) for dst in p.candidates()
-            }
-    bays = sorted({bay for bay, _ in used})
-    pads, teachpoints = layout(deck or Deck.load(), bays=bays, wells=used)
-    return Topology(
-        locations={
-            **pads,
-            "code_reader": CodeReader("code_reader", config),
-            "balance": Balance("balance", config),
-            "heater": Heater("heater", config),
-        },
-        transporters=[CellArm("arm", config, teachpoints)],
-    )
+        for well, target in report.moves[p.id]:
+            used |= {(p.source.bay, well), (p.destination.bay, target)}
+    for options in report.candidates.values():
+        used |= set(options)
+    pads, wells = rack_positions(layer, report.racks, used)
+    instruments, arm = layer.resources(layer.station_teachpoints() + wells)
+    return Topology(locations={**pads, **instruments}, transporters=[arm])
 
 
 # ------------------------------------------------------------------------------------------- workflow
 def compile_workflow(
-    spec: WorkflowSpec, topology: Topology, results: dict, report: Report | None = None
+    spec: WorkflowSpec,
+    topology: Topology,
+    layer: DriverLayer,
+    results: dict,
+    report: Report,
 ) -> WorkflowTemplate:
     """One Orca workflow for the whole spec: one thread per vial, for every process. `report` (the validator's)
-    limits the threads to wells that hold a vial and says which vials go via a transit well; without it, every
-    well of the source gets a thread and the transit wells are given to the cycles in order."""
-    moves = {p.id: report.moves[p.id] if report else p.pairs() for p in spec.processes}
+    has resolved the spec against the cell: the threads are the wells that hold a vial, it says which vials go via
+    a transit well, every well a route may send a vial to, and the rack in each bay."""
+    moves = report.moves
     by_place = {
         (p.source.bay, well): p for p in spec.processes for well, _ in moves[p.id]
     }
@@ -125,13 +128,7 @@ def compile_workflow(
         for p in spec.processes
         for well, target in moves[p.id]
     }
-    routes = (
-        report.routes
-        if report
-        else {
-            loop[0]: (t.bay, t.well) for loop, t in zip(cycles(goes_to), spec.transit)
-        }
-    )
+    routes = report.routes
 
     def wait_for_leaving(source: tuple, process: Process) -> str | None:
         """The event this vial waits for before its first step: the vial now in its destination well has left."""
@@ -150,11 +147,12 @@ def compile_workflow(
             # instrument, or the vial there leaves by parking (waiting for it could loop)
         return f"{vial_name(*target)}/left"
 
-    devices = {
-        "code_reader": topology.device("code_reader", CodeReader),
-        "balance": topology.device("balance", Balance),
-        "heater": topology.device("heater", Heater),
-    }
+    devices = {}  # operation -> the Orca device of the instrument that offers it
+    for op in {s.op for p in spec.processes for s in p.steps}:
+        try:
+            devices[op] = topology.device(layer.instrument_for(op), Instrument)
+        except ValueError as exc:
+            raise ValueError(f"{spec.name}: {exc}") from exc
     threads = [
         vial_thread(
             process,
@@ -162,6 +160,8 @@ def compile_workflow(
             target,
             devices,
             results,
+            report.racks[process.source.bay],
+            report.candidates.get((process.source.bay, well), []),
             via=routes.get((process.source.bay, well)),
             wait_for=wait_for_leaving((process.source.bay, well), process),
         )
@@ -196,12 +196,15 @@ def vial_thread(
     target: str,
     devices: dict,
     results: dict,
+    rack,
+    candidates: list,
     via: tuple | None = None,
     wait_for: str | None = None,
 ):
     """The thread of one vial: source well -> (the transit well `via`) -> each step's instrument -> its
     destination well `target`. With `wait_for`, the first step waits for that event (the vial in the
-    destination well has left it).
+    destination well has left it). `rack` is the rack in the source bay, `candidates` every place a route may
+    send the vial (the validator's).
 
     Each step is a method of its own, and every way a step can run (as written, or as a rule changes it) is
     built in advance. A step with rules is decided by the thread, in plain code, once the vial's earlier steps
@@ -222,16 +225,12 @@ def vial_thread(
         record["via"] = f"bay {via[0]} {via[1]}"
     if process.routes:
         record["to"] = "decided after the steps"
-    ends = list(
-        dict.fromkeys(
-            well_position(*process.target(well, dst)) for dst in process.candidates()
-        )
-    )
+    ends = list(dict.fromkeys(well_position(*place) for place in candidates))
     numbers = itertools.count()  # Orca needs a unique name for every action and method
 
     def method_for(i: int, step) -> object:
         variant = f"{name}_{i}_{step.op}_{next(numbers)}"
-        action = orca.action(device=devices[INSTRUMENT[type(step)]], inputs=[vial])(
+        action = orca.action(device=devices[step.op], inputs=[vial])(
             _named(
                 step_action(
                     step,
@@ -288,7 +287,7 @@ def vial_thread(
         if process.routes:  # where the vial goes, from what its steps measured
             await ctx.wait_for(f"{name}/{last_run}")
             destination, route = decide_route(process, record)
-            bay, to = process.target(well, destination)
+            bay, to = process.target(rack, well, destination)
             record["to"] = f"bay {bay} {to}"
             if route is not None:
                 record.setdefault("rules", []).append(
@@ -335,53 +334,62 @@ def step_action(
         if record["status"] == "waiting":
             record["status"] = "running"
         await body(ctx.device(), step, record)
+        for value, (base, _kind) in DERIVED.items():  # read: whether the code came back
+            if base in record:
+                record[value] = record[base] is not None
         await ctx.emit(done_event)
 
     return action
 
 
+# Each step records what its operation returns (the results the cell declares), so the values rules and routes
+# test are the cell's, not names written here. What is the agent's own is the workflow around the operation.
+
+
 async def _scan(reader, step: Scan, record: dict) -> None:
-    code, attempts = None, 0
-    while code is None and attempts < step.tries:
+    """Retry while the code does not read, up to `tries`."""
+    result, attempts = {"code": None}, 0
+    while result.get("code") is None and attempts < step.tries:
         attempts += 1
-        code = (await reader.scan())["code"]
-    record.update(code=code, read=code is not None, scan_attempts=attempts)
-    if code is None:
+        result = await reader.run("scan")
+    record.update(result, scan_attempts=attempts)
+    if result.get("code") is None:
         record["status"] = (
             "no_read"  # recorded, and the vial still goes on to its destination
         )
 
 
 async def _weigh(balance, step: Weigh, record: dict) -> None:
-    record["grams"] = (await balance.weigh())["grams"]
+    record.update(await balance.run("weigh"))
 
 
 async def _heat(heater, step: Heat, record: dict) -> None:
-    """`heater.heat` returns on the heater's own completion (stable at the target), so nothing is polled.
-    Only the heater is reserved meanwhile: the arm and the other instruments serve other vials."""
+    """`heat` returns on the heater's own completion (stable at the target), so nothing is polled; then the
+    hold. Only the heater is reserved meanwhile: the arm and the other instruments serve other vials."""
     t0 = time.monotonic()
-    await heater.heat(step.celsius)
+    record.update(await heater.run("heat", {"celsius": step.celsius}))
     await asyncio.sleep(step.hold_s)
-    record.update(celsius=step.celsius, in_heater_s=round(time.monotonic() - t0, 1))
+    record["in_heater_s"] = round(time.monotonic() - t0, 1)
     # The heater stays at this target when the vial leaves: the next vial's heat takes it from there.
 
 
 # ------------------------------------------------------------------------------------------- the whole plan
 def compile_spec(
-    spec: WorkflowSpec,
-    config: ControllerConfig | None = None,
-    report: Report | None = None,
+    spec: WorkflowSpec, layer: DriverLayer, report: Report
 ) -> CompiledPlan:
-    """Topology and workflow for `spec`, with the validator's `report` on it. Building them is cheap; `build()`
-    is the slow part."""
-    config = config or ControllerConfig.from_env()
-    topology = build_topology(spec, config)
+    """Topology and workflow for `spec` on the cell's driver `layer`, from the validator's `report` (an accepted
+    one: the spec resolved against the cell). Building them is cheap; `build()` is the slow part."""
+    if not report.ok:
+        raise ValueError(
+            f"{spec.name}: the validator did not accept it:\n{report.text()}"
+        )
+    topology = build_topology(spec, layer, report)
     results: dict = {}
     return CompiledPlan(
         spec,
         topology,
-        compile_workflow(spec, topology, results, report),
-        config,
+        compile_workflow(spec, topology, layer, results, report),
+        layer,
         results,
     )
 

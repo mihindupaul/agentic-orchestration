@@ -16,7 +16,7 @@ I no longer have access to lab hardware, which is why everything runs against a 
   for the driver plug-in.
 - **General engineering knowledge:** SCARA kinematics, TCP text protocols, simulation, async Python, ROS2 and RViz.
 - **My own design:** the imaginary workcell, its layout, geometry, timings, device protocols, fault behaviour,
-  deck file, controller and operations. These are invented for this project and listed in
+  deck, controller and operations. These are invented for this project and listed in
   [`assumptions.md`](assumptions.md).
 
 ## What it is not built from

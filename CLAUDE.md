@@ -18,7 +18,7 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | Path | What | Read before changing it |
 |---|---|---|
 | `src/simulator/` | the device simulator (stdlib only) | `docs/assumptions.md` |
-| `src/controller/` | deck file, operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
+| `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices, ports), the library of known hardware and labware (`library/`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
 | `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` | its `README.md` |
 | `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
@@ -53,7 +53,7 @@ Tests run the real stack in-process, no mocks: `Simulator(timing=Timing(time_sca
 with every port 0 (ephemeral), then `Controller("127.0.0.1", ports).start()` on the returned ports (see `with_ctl`
 in `tests/controller/test_controller.py`). Set up state and faults through `sim.admin({...})`:
 - `load_rack` / `remove_rack` (`{"slot", "barcode", "fill": [wells], "cap"}`), `state`, `vial`, `events`,
-  `faults`, `rack_map`, `reset`. There is no `layout`/`well_xy`: clients take positions from the deck file. Sim
+  `faults`, `rack_map`, `reset`. There is no `layout`/`well_xy`: clients take positions from the controller's deck. Sim
   tests use the world model directly (`sim.world.well_xy`, `sim.layout.station_xy`).
 - `inject` a `fault` from `KNOWN_FAULTS` in `simulator/faults.py` (`scanner_noread`, `heater_timeout`,
   `heater_overshoot`, `balance_unstable`, `gripper_miss`, `gripper_slip`, `arm_collision`) with a `count`.
@@ -71,18 +71,20 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
   (controller, Orca, the agent) runs on the host and reaches the simulator only over TCP. Host-side code never
   imports `simulator` and takes the simulator address as configuration (default 127.0.0.1).
 - Hardware stays simple: no bay, well or station knowledge in device protocols or the simulator's client ports.
-  Positions come only from the controller's deck file. The controller never imports simulator internals and may
+  Positions come only from the controller's deck (`controller/cells/simulator01/deck.py`). The controller never imports simulator internals and may
   use the admin port only for rack maps (`rack_map`).
 - Changing the physical layout means changing both `simulator/config.py` (the physical truth) and
-  `controller/decks/workcell.json` (the controller's copy); `tests/controller/test_deck.py` fails until
+  `controller/cells/simulator01/deck.py` (the controller's copy); `tests/controller/test_deck.py` fails until
   they agree.
 - Do not modify Orca. Integration goes through `use_device_factory` and a driver provider; keep Orca-facing logic
   in `agent/scheduler/core.py` and the drivers in `cell.py` thin.
 - The agent plans only: the model outputs a `WorkflowSpec` (data, never code), plain code validates and compiles
   it, a person approves it, and no model is called while a plan runs.
 - The agent carries no description of the cell: what the cell is, its limits and its deck come from the
-  controller's MCP endpoint (`describe_cell`, `rack_inventory`). Cell facts go in `controller/cell.py`, not in
-  the agent or its prompt.
+  controller's MCP endpoint (`describe_cell`, `rack_inventory`). Cell facts are declared in the controller, never
+  in the agent, its spec schema or its prompt (the validator checks a spec against the published model): a cell's
+  deck, devices, ports and settings in its folder (`controller/cells/<cell>/`), kinds of device and rack types in
+  the library (`controller/library/`), and an `@operation` on every `_op_` method.
 - Python >= 3.10; stdlib only for the simulator. The controller's operations, devices and JSON API stay stdlib;
   its MCP endpoint uses FastAPI, uvicorn and the official MCP SDK (`mcp`). Time-dependent tests use
   `Timing(time_scale=5000)`.

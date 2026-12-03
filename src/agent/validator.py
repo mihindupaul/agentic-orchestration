@@ -1,8 +1,16 @@
-"""The validator: a WorkflowSpec against the deck as it is now. Plain code, no model.
+"""The validator: a WorkflowSpec against the cell and the deck as they are now. Plain code, no model.
 
-The schema (spec.py) already guarantees that a spec is well formed: known steps, values within limits, rules
-that test something measured earlier, a destination that fits its source. What it cannot know is the deck. The
-validator asks the inventory and checks what would go wrong on the hardware:
+The schema (spec.py) only guarantees that a spec is well formed: known steps, one comparison per rule, a
+destination that fits its source. What the cell can do is not written in the agent; the validator reads the cell's
+capability model (through the inventory) and checks the spec against it first:
+
+  - every bay is a bay of the cell, and every row, column and well exists in the rack standing in its bay;
+  - every step is built on an operation the cell offers, and a step's field named like one of that operation's
+    parameters (heat: celsius) is within the declared limits, in rules too;
+  - a rule or route tests a value an earlier step of its process measures (a result its operation declares, or
+    read), with a comparison that fits the value's declared type; no two vials go into the same well.
+
+Then the deck, what would go wrong on the hardware now:
 
   errors (the plan cannot run)                     warnings (it can, but a person should know)
   - a source or destination bay has no rack        - some wells of a source row are empty: those are
@@ -35,8 +43,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from controller.capabilities import Capabilities
+from controller.errors import InvalidRequest
+
 from .inventory import Inventory
-from .spec import WorkflowSpec
+from .spec import DERIVED, Condition, WorkflowSpec
 
 Place = tuple  # (bay, well)
 
@@ -57,6 +68,9 @@ class Report:
     candidates: dict[Place, list] = field(
         default_factory=dict
     )  # source place -> every place a route may send it
+    racks: dict = field(
+        default_factory=dict
+    )  # bay -> the rack standing there (the cell's)
 
     @property
     def ok(self) -> bool:
@@ -70,12 +84,18 @@ class Report:
 
 
 def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
-    report, racks = Report(), {}
+    cell = Capabilities.from_dict(inventory.capabilities())
+    report = Report(racks=cell.racks())
+    _check_cell(spec, cell, report)
+    if not report.ok:
+        return report  # the deck checks below need bays and wells that exist
+    racks = report.racks
+    maps = {}
 
     def rack(bay: int) -> dict:
-        if bay not in racks:
-            racks[bay] = inventory.rack(bay)
-        return racks[bay]
+        if bay not in maps:
+            maps[bay] = inventory.rack(bay)
+        return maps[bay]
 
     taken_from: dict[
         Place, str
@@ -104,7 +124,9 @@ def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
         occupied = set(rack(src.bay)["occupied"])
 
         vials = []
-        for group, group_wells in src.groups():  # a row, a column, or the chosen wells
+        for group, group_wells in src.groups(
+            racks[src.bay]
+        ):  # a row, a column, or the chosen wells
             here = [w for w in group_wells if w in occupied]
             if not here:
                 report.errors.append(f"{p.id}: {group} of bay {src.bay} holds no vials")
@@ -117,7 +139,7 @@ def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
             vials += [w for w in here if w not in vials]
         report.vials[p.id] = vials
         moves = [
-            (s, d) for s, d in p.pairs() if s in vials
+            (s, d) for s, d in p.pairs(racks[src.bay]) if s in vials
         ]  # an empty source well moves nothing
         report.moves[p.id] = moves
         checked.append((p, moves))
@@ -161,6 +183,101 @@ def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
     return report
 
 
+def _check_cell(spec: WorkflowSpec, cell: Capabilities, report: Report) -> None:
+    """The spec against what the cell declares: bays, racks, operations, parameters and measured values."""
+    racks, errors = report.racks, report.errors
+    bays = ", ".join(map(str, sorted(racks)))
+
+    def has_bay(where: str, bay: int) -> bool:
+        if bay not in racks:
+            errors.append(f"{where}: the cell has no bay {bay} (bays {bays})")
+        return bay in racks
+
+    def wells_fit(where: str, bay: int, rows=None, columns=None, wells=()) -> None:
+        rack = racks[bay]
+        bad = [r for r in rows or "" if r not in rack.row_letters]
+        bad += [str(c) for c in columns or () if c not in rack.columns]
+        for w in wells or ():
+            try:
+                rack.parse(w)
+            except ValueError:
+                bad.append(w)
+        if bad:
+            errors.append(
+                f"{where}: bay {bay} holds a {rack.name} rack (rows {rack.row_letters}, columns 1-{rack.cols}), "
+                f"which has no {', '.join(bad)}"
+            )
+
+    instruments = {n for n, d in cell.devices.items() if d.role == "instrument"}
+    for p in spec.processes:
+        src = p.source
+        ok = has_bay(p.id, src.bay)
+        if ok:
+            wells_fit(p.id, src.bay, src.rows, src.columns, src.wells)
+        for name, dst in [("destination", p.destination)] + [
+            (f"route {i}", r.then) for i, r in enumerate(p.routes)
+        ]:
+            if has_bay(f"{p.id} {name}", dst.bay) and ok:
+                wells_fit(
+                    f"{p.id} {name}",
+                    dst.bay,
+                    dst.rows,
+                    dst.columns,
+                    dst.wells if isinstance(dst.wells, list) else (),
+                )
+                if report.ok:
+                    targets = [w for _, w in p.pairs(racks[src.bay], dst)]
+                    wells_fit(f"{p.id} {name}", dst.bay, wells=sorted(set(targets)))
+                    if len(set(targets)) < len(targets):
+                        errors.append(
+                            f"{p.id} {name}: two vials would go into the same destination well"
+                        )
+
+        measured: dict = {}  # value -> its type, from the steps so far
+        for i, step in enumerate(p.steps):
+            where = f"{p.id}: step {i} ({step.op})"
+            op = cell.operations.get(step.op)
+            if op is None or op.uses not in instruments:
+                errors.append(f"{where}: no instrument of this cell offers {step.op}")
+                continue
+            for rule in step.rules:
+                _check_condition(where + ": a rule", rule.when, measured, errors)
+            for values in [step] + [
+                r.then for r in step.rules if r.then != "skip"
+            ]:  # the step as written, and as each rule changes it
+                for param in op.params:
+                    value = getattr(values, param.name, None)
+                    if value is None:
+                        continue
+                    try:
+                        param.check(step.op, value)
+                    except InvalidRequest as exc:
+                        errors.append(f"{where}: {exc}")
+            measured.update({r.name: r.type for r in op.results})
+            measured.update(
+                {v: kind for v, (base, kind) in DERIVED.items() if base in measured}
+            )
+        for i, route in enumerate(p.routes):
+            _check_condition(f"{p.id}: route {i}", route.when, measured, errors)
+
+    for t in spec.transit:
+        if has_bay(f"transit well {t.describe()}", t.bay):
+            wells_fit(f"transit well {t.describe()}", t.bay, wells=[t.well])
+
+
+def _check_condition(where: str, when: Condition, measured: dict, errors: list) -> None:
+    """A rule or route tests a value its process measures before it, with a comparison that fits its type."""
+    if when.value not in measured:
+        known = ", ".join(sorted(measured)) or "nothing yet"
+        errors.append(
+            f"{where} tests {when.value}, which no earlier step of the process measures (measured: {known})"
+        )
+        return
+    misfit = when.fits(measured[when.value])
+    if misfit:
+        errors.append(f"{where}: {misfit}")
+
+
 def _check_routes(
     checked: list, report: Report, rack, goes_to: dict[Place, Place]
 ) -> None:
@@ -177,7 +294,10 @@ def _check_routes(
             return
         for well, _ in moves:
             source = (p.source.bay, well)
-            report.candidates[source] = [p.target(well, dst) for dst in p.candidates()]
+            report.candidates[source] = [
+                p.target(report.racks[p.source.bay], well, dst)
+                for dst in p.candidates()
+            ]
     arriving = {
         dst: src for src, dst in goes_to.items()
     }  # place -> the vial whose default move ends there

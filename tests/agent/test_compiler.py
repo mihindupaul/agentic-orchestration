@@ -11,8 +11,13 @@ pytest.importorskip("pydantic_ai")  # importing the agent package loads the plan
 pytest.importorskip("pydantic")
 
 from agent.compiler import build_topology, compile_spec, run, vial_name  # noqa: E402
+from agent.inventory import ControllerInventory, DemoInventory  # noqa: E402
+from agent.validator import validate  # noqa: E402
 from agent.spec import WorkflowSpec  # noqa: E402
+from agent.scheduler.cell import DriverLayer  # noqa: E402
 from agent.scheduler.core import ControllerConfig  # noqa: E402
+from controller.cell import capabilities  # noqa: E402
+from controller.deck import Deck  # noqa: E402
 from controller import Controller  # noqa: E402
 from controller.api import serve  # noqa: E402
 from simulator import Simulator, Timing  # noqa: E402
@@ -29,6 +34,35 @@ FREE = {
         "admin",
     )
 }
+
+
+LAYER = DriverLayer(
+    capabilities()
+)  # the declared cell, for topology-only tests
+
+
+async def layer_at(server) -> DriverLayer:
+    """The driver layer as the window builds it: from the declaration of the controller behind `server`."""
+    return await DriverLayer.connect(
+        ControllerConfig(ctl_port=server.sockets[0].getsockname()[1])
+    )
+
+
+def checked(plan_spec: WorkflowSpec, inventory=None):
+    """The validator's report on `plan_spec` against the demo cell (or `inventory`): the compiler builds from it."""
+    report = validate(plan_spec, inventory or DemoInventory())
+    assert report.ok, report.text()
+    return report
+
+
+async def compiled(plan_spec: WorkflowSpec, server):
+    """Validate against the live controller behind `server`, then compile on its driver layer, as the window does."""
+    port = server.sockets[0].getsockname()[1]
+    report = await asyncio.to_thread(
+        validate, plan_spec, ControllerInventory(port=port)
+    )
+    assert report.ok, report.text()
+    return compile_spec(plan_spec, await layer_at(server), report)
 
 
 def spec(**processes) -> WorkflowSpec:
@@ -55,7 +89,8 @@ HEAT = [{"op": "heat", "celsius": 40, "hold_s": 20}]
 
 
 def test_the_topology_has_rack_wells_only_for_the_rows_the_plan_uses():
-    topo = build_topology(spec(one=("C", SCAN_WEIGH)), ControllerConfig())
+    plan_spec = spec(one=("C", SCAN_WEIGH))
+    topo = build_topology(plan_spec, LAYER, checked(plan_spec))
     wells = sorted(name for name in topo.locations if name.startswith("bay"))
     assert (
         len(wells) == 2 * 12
@@ -63,7 +98,26 @@ def test_the_topology_has_rack_wells_only_for_the_rows_the_plan_uses():
         and "bay8_C12" in wells
         and "bay3_D1" not in wells
     )
-    assert {"code_reader", "balance", "heater"} <= set(topo.locations)
+    assert {"scanner", "balance", "heater"} <= set(
+        topo.locations
+    )  # the declared instruments
+
+
+def test_a_plan_needing_an_operation_no_instrument_offers_does_not_compile():
+    import copy
+
+    declared = capabilities()
+    no_heater = copy.deepcopy(declared)
+    no_heater["devices"] = [d for d in no_heater["devices"] if d["name"] != "heater"]
+    no_heater["operations"] = [
+        o for o in no_heater["operations"] if o["uses"] != "heater"
+    ]
+    layer = DriverLayer(no_heater)
+    assert "heater" not in layer.instruments
+    fine = spec(one=("C", SCAN_WEIGH))
+    compile_spec(fine, layer, checked(fine))  # needs no heater: fine
+    with pytest.raises(ValueError, match="no instrument of this cell offers 'heat'"):
+        compile_spec(spec(one=("C", HEAT)), layer, checked(spec(one=("C", HEAT))))
 
 
 def test_a_compiled_plan_runs_both_processes_through_the_cell():
@@ -81,12 +135,12 @@ def test_a_compiled_plan_runs_both_processes_through_the_cell():
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = compile_spec(
+            plan = await compiled(
                 spec(
                     scan_weigh=("A", SCAN_WEIGH),
                     heat=("B", [{"op": "heat", "celsius": 40, "hold_s": 0}]),
                 ),
-                ControllerConfig(ctl_port=server.sockets[0].getsockname()[1]),
+                server,
             )
             results = await asyncio.wait_for(run(plan), 240)
         finally:
@@ -175,9 +229,7 @@ def test_rules_skip_light_vials_and_heat_codes_starting_with_10_hotter():
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = compile_spec(
-                plan_spec, ControllerConfig(ctl_port=server.sockets[0].getsockname()[1])
-            )
+            plan = await compiled(plan_spec, server)
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -234,10 +286,7 @@ def test_a_process_with_no_steps_moves_each_vial_straight_to_the_destination_rac
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = compile_spec(
-                spec(move=("C", [])),
-                ControllerConfig(ctl_port=server.sockets[0].getsockname()[1]),
-            )
+            plan = await compiled(spec(move=("C", [])), server)
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -280,7 +329,7 @@ def test_the_topology_teaches_only_the_wells_a_plan_uses():
     )
     wells = sorted(
         n
-        for n in build_topology(plan, ControllerConfig()).locations
+        for n in build_topology(plan, LAYER, checked(plan)).locations
         if n.startswith("bay")
     )
     assert (
@@ -323,7 +372,14 @@ SWAP_AND_CHAIN = moves(
 def test_the_topology_teaches_destination_and_transit_wells():
     wells = sorted(
         n
-        for n in build_topology(SWAP_AND_CHAIN, ControllerConfig()).locations
+        for n in build_topology(
+            SWAP_AND_CHAIN,
+            LAYER,
+            checked(
+                SWAP_AND_CHAIN,
+                DemoInventory({3: ["A1", "A2", "H1", "H2", "C1", "D1"]}),
+            ),
+        ).locations
         if n.startswith("bay")
     )
     assert wells == sorted(
@@ -361,7 +417,9 @@ def test_vials_swap_rows_through_transit_wells_and_a_chain_waits_for_its_well(ca
                 validate, SWAP_AND_CHAIN, ControllerInventory(port=config.ctl_port)
             )
             assert report.ok, report.text()
-            plan = compile_spec(SWAP_AND_CHAIN, config, report)
+            plan = compile_spec(
+                SWAP_AND_CHAIN, await DriverLayer.connect(config), report
+            )
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -432,9 +490,7 @@ def test_a_route_sends_heavy_vials_to_bay_8_and_the_others_back_to_their_wells()
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = compile_spec(
-                plan_spec, ControllerConfig(ctl_port=server.sockets[0].getsockname()[1])
-            )
+            plan = await compiled(plan_spec, server)
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()

@@ -971,3 +971,22 @@ def test_with_the_demo_deck_the_window_serves_the_cell_over_mcp_itself(window):
     finally:
         w.demo_deck.setChecked(False)
     assert w._mcp_url() == w.settings.mcp_url() == "http://127.0.0.1:8710/mcp/"
+
+
+def test_the_connection_shows_the_drivers_built_from_the_declaration(
+    window, monkeypatch
+):
+    pytest.importorskip("orca")
+    from agent.scheduler.cell import DriverLayer
+    from controller.cell import capabilities
+    from controller.deck import Deck
+
+    w, _app = window
+    monkeypatch.setattr(
+        w, "_build_layer", lambda: None
+    )  # no connection to a real controller here
+    w.demo_deck.setChecked(False)
+    w._layer_built(DriverLayer(capabilities()), w._address())
+    w.show_connection("connected", "controller answers")
+    assert "drivers: arm + balance, scanner, heater" in w.connection.toolTip()
+    w.layer = w.layer_address = None

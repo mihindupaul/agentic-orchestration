@@ -1,8 +1,8 @@
 """Interactive command line for the workcell: plain commands, plus raw access to every device.
 
 The devices only understand coordinates and simple commands. Names like "bay 3 A1" or "scanner" are
-turned into coordinates by the controller layer on this machine (`deck.py`, `operations.py`), using the deck file
-`decks/workcell.json`. The shell talks to the devices directly, not through the controller service: stop
+turned into coordinates by the controller layer on this machine (`deck.py`, `operations.py`), using the deck
+declared by the cell (`cells/simulator01/deck.py`). The shell talks to the devices directly, not through the controller service: stop
 `make ctl` first, so only one of them drives the hardware.
 
     python -m controller.cli --host 192.168.64.4                 (or: make cli SIM_HOST=192.168.64.4)
@@ -22,7 +22,6 @@ import shlex
 import sys
 import time
 
-from .deck import Deck
 from .errors import ControllerError
 from .operations import Workcell
 
@@ -307,9 +306,6 @@ def main() -> None:
         "--host", default="127.0.0.1", help="simulator address, e.g. the ROS2 VM"
     )
     ap.add_argument(
-        "--deck", help="deck file (default: src/controller/decks/workcell.json)"
-    )
-    ap.add_argument(
         "-c", dest="commands", help="semicolon-separated commands to run, then exit"
     )
     ap.add_argument(
@@ -318,9 +314,7 @@ def main() -> None:
     args = ap.parse_args()
 
     loop = asyncio.new_event_loop()
-    cell = loop.run_until_complete(
-        Workcell.connect(args.host, deck=Deck.load(args.deck), trace=echo)
-    )
+    cell = loop.run_until_complete(Workcell.connect(args.host, trace=echo))
     shell = WorkcellShell(cell, loop)
     try:
         if args.commands:

@@ -2,7 +2,9 @@
 
 The devices (arm, balance, scanner well, heater well) are kept simple: coordinates in, readings out.
 This package holds everything that knows the cell:
-  deck.py        the deck file: bays, wells and stations as arm coordinates
+  deck.py        the deck: bays, wells and stations as arm coordinates
+  cells/         one folder per cell (simulator01): its deck, devices, ports and demo deck
+  library/       known hardware (a client per kind of device) and labware (rack types)
   operations.py  labware operations (pick "3 A1", place "scanner", scan, weigh, heat)
   controller.py  the service: one owner of the hardware, one operation at a time, fault latch
   api.py         the service on the network (JSON lines on :8700)

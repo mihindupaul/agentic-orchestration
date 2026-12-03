@@ -6,8 +6,8 @@ Error:    {"id": 1, "ok": false, "type": "ControllerBusy", "error": "..."}
 Operations (one at a time): home, pick {where}, place {where}, scan, weigh, tare, heat {celsius},
 temperature, heater_off, rack_map {bay}. `heat` returns when the heater reports the target reached.
 `where` is "3 A1", "scanner", or {"bay": 3, "well": "A1"} / {"station": "scanner"}.
-Service commands: ping, status, describe (the cell, as the MCP endpoint publishes it), events {n},
-clear_fault, emergency_stop.
+Service commands: ping, status, describe (the cell in words, as the MCP endpoint publishes it), capabilities
+(the same as data: deck, devices, operations with their parameters), events {n}, clear_fault, emergency_stop.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import asyncio
 import json
 
 from .controller import OPERATIONS, Controller
-from .errors import ControllerError
+from .errors import ControllerError, InvalidRequest
 
 
 async def handle(ctl: Controller, req: dict) -> dict:
@@ -27,6 +27,8 @@ async def handle(ctl: Controller, req: dict) -> dict:
         return {"status": ctl.status()}
     if cmd == "describe":
         return {"cell": ctl.describe()}
+    if cmd == "capabilities":
+        return {"capabilities": ctl.capabilities()}
     if cmd in OPERATIONS:
         return await ctl.run(
             cmd, **{k: v for k, v in req.items() if k not in ("id", "cmd")}
@@ -39,7 +41,9 @@ async def handle(ctl: Controller, req: dict) -> dict:
         return {}
     if cmd == "events":
         return {"events": ctl.events(int(req.get("n", 50)))}
-    raise ControllerError(f"unknown command {cmd!r}")
+    raise InvalidRequest(
+        f"unknown command {cmd!r}"
+    )  # a bad request, not a cell problem
 
 
 async def serve(

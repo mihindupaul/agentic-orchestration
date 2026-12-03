@@ -29,7 +29,6 @@ workcell-controller = "controller.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-controller = ["decks/*.json"]
 agent = ["prompts/*.md"]
 
 [tool.pytest.ini_options]

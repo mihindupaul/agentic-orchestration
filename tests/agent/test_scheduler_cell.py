@@ -1,35 +1,34 @@
 """The cell's Orca drivers against the real simulator and controller, without building an Orca system.
 
-Orca calls an arm driver with requests that carry a teachpoint, and an instrument driver with an operation name.
-These tests make the same calls directly, so they run in a second instead of the ~40 s an Orca build takes.
+The driver layer is built the way the window builds it: once, from the controller's declaration. Orca calls an arm
+driver with requests that carry a teachpoint, and an instrument driver with an operation name. These tests make
+the same calls directly, so they run in a second instead of the ~40 s an Orca build takes.
 Skipped unless Orca is installed (.venv-orca)."""
 
 import asyncio
+import copy
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("orca")
-from cheshire_drivers.driver_errors import (
+from cheshire_drivers.driver_errors import (  # noqa: E402
     DriverError,
     DriverRefusedError,
     DriverRejectedError,
-)  # noqa: E402
-
-from agent.scheduler.cell import (
-    BalanceDriver,
-    CellArmDriver,
-    CodeReaderDriver,
-    HeaterDriver,  # noqa: E402
-    SimStationDriver,
-    address,
-    layout,
 )
+
+from agent.scheduler.cell import DriverLayer, rack_positions  # noqa: E402
 from agent.scheduler.core import ControllerConfig  # noqa: E402
 from controller import Controller  # noqa: E402
 from controller.api import serve  # noqa: E402
+from controller.cell import capabilities  # noqa: E402
 from controller.deck import Deck  # noqa: E402
+from controller.library.labware import SBS96  # noqa: E402
 from simulator import Simulator, Timing  # noqa: E402
+
+DECLARED = capabilities()  # what the controller publishes
+RACKS = {bay: SBS96 for bay in range(1, 9)}  # the racks a plan has standing in the bays
 
 FREE = {
     k: 0
@@ -63,12 +62,8 @@ def with_cell(fn):
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         cfg = ControllerConfig(ctl_port=server.sockets[0].getsockname()[1])
-        drivers = {
-            "arm": CellArmDriver(cfg),
-            "reader": CodeReaderDriver(cfg),
-            "balance": BalanceDriver(cfg),
-            "heater": HeaterDriver(cfg),
-        }
+        layer = await DriverLayer.connect(cfg)  # from the controller's declaration
+        drivers = {"arm": layer.arm_driver, **layer.drivers}
         for d in drivers.values():
             await d.initialize()
         try:
@@ -83,32 +78,60 @@ def with_cell(fn):
     return asyncio.run(main())
 
 
+def test_the_layer_is_built_from_the_declaration_alone_and_the_same_every_time():
+    one, two = DriverLayer(DECLARED), DriverLayer(copy.deepcopy(DECLARED))
+    assert one.summary() == two.summary() == "arm + balance, scanner, heater"
+    assert one.instruments == two.instruments
+    assert one.instruments["heater"].operations == ("heat", "heater_off", "temperature")
+    assert one.instrument_for("scan") == "scanner"
+    with pytest.raises(ValueError, match="no instrument of this cell offers 'shake'"):
+        one.instrument_for("shake")
+    taught = {p.position_id: p.coordinates for p in one.station_teachpoints()}
+    assert set(taught) == {"scanner", "balance", "heater"}
+    assert (taught["heater"].x, taught["heater"].y) == (-340.0, 330.0)
+
+
+def test_a_declaration_without_a_usable_arm_builds_no_layer():
+    armless = copy.deepcopy(DECLARED)
+    armless["devices"] = [d for d in armless["devices"] if d["role"] != "arm"]
+    with pytest.raises(ValueError, match="0 arms"):
+        DriverLayer(armless)
+    no_pick = copy.deepcopy(DECLARED)
+    no_pick["operations"] = [o for o in no_pick["operations"] if o["name"] != "pick"]
+    with pytest.raises(ValueError, match="does not declare pick"):
+        DriverLayer(no_pick)
+
+
 def test_orca_positions_map_to_controller_addresses():
-    assert address("bay3_C1") == "3 C1"
-    assert address("code_reader") == "scanner" and address("heater/slot") == "heater"
-    with pytest.raises(DriverRejectedError):
-        address("fridge")
-
-
-def test_layout_teaches_the_chosen_wells_and_every_instrument():
-    pads, points = layout(Deck.load(), bays=(3, 8), rows="CD")
+    arm = DriverLayer(DECLARED).arm_driver
+    assert arm.address("bay3_C1") == "3 C1"
     assert (
-        len(pads) == 2 * 2 * 12
-        and "bay3_C1" in pads
-        and "bay8_D12" in pads
-        and "bay3_E1" not in pads
+        arm.address("scanner") == "scanner" and arm.address("heater/slot") == "heater"
     )
-    taught = {p.position_id for p in points}
-    assert {"code_reader", "balance", "heater"} <= taught and set(pads) <= taught
+    with pytest.raises(DriverRejectedError):
+        arm.address("fridge")
+
+
+def test_a_plan_adds_only_its_wells_with_its_rack_in_the_layers_bays():
+    layer = DriverLayer(DECLARED)
+    wells = {(3, f"{r}{c}") for r in "CD" for c in range(1, 13)} | {(8, "D12")}
+    pads, points = rack_positions(layer, RACKS, wells)
+    assert len(pads) == 25 and "bay3_C1" in pads and "bay3_E1" not in pads
+    taught = {p.position_id: (p.coordinates.x, p.coordinates.y) for p in points}
+    assert taught["bay3_C1"] == Deck.default().well_xy(
+        3, "C1"
+    )  # where the controller puts it too
+    with pytest.raises(ValueError, match="no bay 9"):
+        rack_positions(layer, RACKS, {(9, "A1")})
 
 
 def test_a_vial_goes_through_every_instrument_and_ends_in_bay_8():
     async def go(sim, ctl, d):
         arm = d["arm"]
         await arm.pick_at_coords(at("bay3_C1"))
-        await arm.place_at_coords(at("code_reader"))
-        assert (await d["reader"].run("scan"))["code"] == "RK-3-C1"
-        await arm.pick_at_coords(at("code_reader"))
+        await arm.place_at_coords(at("scanner"))
+        assert (await d["scanner"].run("scan"))["code"] == "RK-3-C1"
+        await arm.pick_at_coords(at("scanner"))
         await arm.place_at_coords(at("balance"))
         assert (await d["balance"].run("weigh"))["grams"] > 0
         await arm.pick_at_coords(at("balance"))
@@ -143,15 +166,20 @@ def test_the_heater_can_be_read_while_the_arm_moves():
 
 def test_outcomes_become_the_driver_errors_orca_acts_on():
     async def go(sim, ctl, d):
-        with pytest.raises(DriverRejectedError):
-            await d["reader"].run("weigh")  # the code reader does not weigh
+        with pytest.raises(DriverRejectedError, match="does not offer 'weigh'"):
+            await d["scanner"].run("weigh")  # the scanner does not weigh
+        with pytest.raises(DriverRejectedError, match="above 100 C"):
+            await d["heater"].run(
+                "heat", {"celsius": 150}
+            )  # outside the declared range
+        assert sim.heater.target is None  # ... refused before the controller was asked
         with pytest.raises(DriverError) as failed:
             await d["arm"].pick_at_coords(
                 at("bay3_H12")
             )  # no vial there: the cell needs a look
         assert failed.type is DriverError
         with pytest.raises(DriverRejectedError):
-            await d["arm"].place_at_coords(at("code_reader"))  # nothing in the gripper
+            await d["arm"].place_at_coords(at("scanner"))  # nothing in the gripper
         with pytest.raises(DriverRejectedError):
             await d["arm"].move_to_coords(
                 None
@@ -167,17 +195,16 @@ def test_outcomes_become_the_driver_errors_orca_acts_on():
     with_cell(go)
 
 
-def test_sim_driver_answers_in_the_same_shape():
+def test_the_simulated_drivers_answer_with_the_declared_examples():
     async def go():
-        sim = SimStationDriver("heater")
-        await sim.initialize()
-        assert (await sim.run("scan"))["read"] and "grams" in await sim.run("weigh")
-        await sim.run("heat", {"celsius": 50})
-        assert (await sim.run("temperature")) == {
+        sim = DriverLayer(DECLARED).sim_drivers
+        await sim["heater"].initialize()
+        assert (await sim["scanner"].run("scan")) == {"code": "RACK003-A1"}
+        assert (await sim["heater"].run("heat", {"celsius": 50})) == {
+            "target": 40.0,
             "celsius": 50.0,
-            "target": 50.0,
-            "state": "STABLE",
-            "stable": True,
         }
+        with pytest.raises(DriverRejectedError):
+            await sim["balance"].run("heat", {"celsius": 50})
 
     asyncio.run(go())

@@ -144,31 +144,49 @@ class PlanWorker(QThread):
             self.failed.emit(f"{type(exc).__name__}: {exc}. {check}")
 
 
+class LayerWorker(QThread):
+    """Builds the scheduler's driver layer from the controller's declaration, once a connection is made. Plain
+    initialisation of the declared cell: no plan and no model has a part in it."""
+
+    built = Signal(object, object)  # the DriverLayer, the address it was built for
+    failed = Signal(str)
+
+    def __init__(self, host: str, port: int):
+        super().__init__()
+        self.address = (host, port)
+
+    def run(self) -> None:
+        try:
+            from .scheduler.cell import DriverLayer
+            from .scheduler.core import ControllerConfig
+
+            config = ControllerConfig(
+                ctl_host=self.address[0], ctl_port=self.address[1]
+            )
+            self.built.emit(asyncio.run(DriverLayer.connect(config)), self.address)
+        except Exception as exc:  # Orca missing, a declaration the layer cannot use, the controller gone
+            self.failed.emit(str(exc))
+
+
 class RunWorker(QThread):
-    """Compiles the plan and runs it through Orca, in an asyncio event loop of its own."""
+    """Compiles the plan on the cell's driver layer and runs it through Orca, in an asyncio event loop of its own."""
 
     state = Signal(str)  # building / running / finished
     ended = Signal(str, str)  # outcome (completed / stopped / failed), detail
 
-    def __init__(self, spec: WorkflowSpec, report: Report, host: str, port: int):
+    def __init__(self, spec: WorkflowSpec, report: Report, layer):
         super().__init__()
-        self.spec, self.report, self.host, self.port = spec, report, host, port
+        self.spec, self.report, self.layer = spec, report, layer
         self.plan = self.loop = self.task = self.runtime = self.execution_id = None
         self.stopping = False
 
     def run(self) -> None:
-        from .scheduler.core import ControllerConfig
-
         from .compiler import compile_spec, run
 
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         try:
-            self.plan = compile_spec(
-                self.spec,
-                ControllerConfig(ctl_host=self.host, ctl_port=self.port),
-                self.report,
-            )
+            self.plan = compile_spec(self.spec, self.layer, self.report)
             self.task = self.loop.create_task(
                 run(self.plan, on_state=self.state.emit, on_submitted=self._submitted)
             )
@@ -614,6 +632,9 @@ class Window(QMainWindow):
         logging.getLogger("orca").addHandler(self.log_feed)
 
         self.connection_state = None  # connected / fault / offline / demo, once checked
+        # the scheduler's driver layer, built once from the controller's declaration when a connection is made
+        self.layer = self.layer_address = self.layer_worker = None
+        self.layer_error = ""
         self.checker = ConnectionCheck(self)
         self.checker.result.connect(self.show_connection)
         self.check_timer = QTimer(self, interval=3000, timeout=self.check_connection)
@@ -735,12 +756,41 @@ class Window(QMainWindow):
             return  # an answer that arrived after switching to the demo deck
         text, colour = self.PILL[state]
         self.connection.setText(text)
+        if state in ("connected", "fault"):
+            self._build_layer()
+            if self.layer is not None and self.layer_address == self._address():
+                detail += f"\ndrivers: {self.layer.summary()}"
+            elif self.layer_error:
+                detail += f"\ndrivers not built: {self.layer_error}"
         self.connection.setToolTip(detail)
         self.connection.setStyleSheet(
             f"color: white; background: {colour}; border-radius: 9px; "
             f"padding: 2px 10px; font-weight: 600"
         )
         self.connection_state = state
+
+    def _build_layer(self) -> None:
+        """Build the driver layer the first time the controller at the current address answers (again only when
+        the address changes)."""
+        address = self._address()
+        if self.layer is not None and self.layer_address == address:
+            return
+        if self.layer_worker is not None and self.layer_worker.isRunning():
+            return
+        self.layer_worker = LayerWorker(*address)
+        self.layer_worker.built.connect(self._layer_built)
+        self.layer_worker.failed.connect(self._layer_failed)
+        self.layer_worker.start()
+
+    def _layer_built(self, layer, address) -> None:
+        self.layer, self.layer_address, self.layer_error = layer, address, ""
+        self.say(
+            f"driver layer built from the controller's declaration: {layer.summary()}"
+        )
+
+    def _layer_failed(self, error: str) -> None:
+        self.layer_error = error
+        self.say(f"driver layer not built: {error}")
 
     def _inventory(self):
         return (
@@ -1008,6 +1058,19 @@ class Window(QMainWindow):
     def run(self) -> None:
         spec = self.result.spec
         host, port = self._address()
+        if self.layer is None or self.layer_address != (host, port):
+            self.show_centered(
+                QMessageBox(
+                    QMessageBox.Warning,
+                    "Not run",
+                    f"The drivers for the cell at {host}:{port} are not built yet: they are built from the "
+                    "controller's declaration once it answers."
+                    + (f"\n\n{self.layer_error}" if self.layer_error else ""),
+                    parent=self,
+                )
+            )
+            self._build_layer()
+            return
         report = validate(
             spec, ControllerInventory(host, port)
         )  # the deck may have changed since planning
@@ -1038,7 +1101,7 @@ class Window(QMainWindow):
         self.run_button.setEnabled(False)
         self.send_button.setEnabled(False)  # the plan stays as it is while it runs
         self.stop_button.setEnabled(True)
-        self.runner = RunWorker(spec, report, host, port)
+        self.runner = RunWorker(spec, report, self.layer)
         self.run_started = self.run_finished = None
         self.clock.setText("")
         self.runner.state.connect(self._run_state)

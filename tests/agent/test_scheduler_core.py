@@ -1,4 +1,4 @@
-"""The Orca-facing station core: one action per controller operation, outcomes mapped for Orca.
+"""The Orca-facing core: the controller's operations, outcomes mapped for Orca.
 
 `vial_job` below is what an Orca workflow does with these actions, written as plain Python so it can be
 tested without Orca: the job lives in the workflow, built only from station actions."""
@@ -118,19 +118,19 @@ def test_a_job_is_a_sequence_of_station_actions():
 
 def test_outcomes_map_to_orca_errors():
     async def go(sim, core, ctl):
-        assert (await core.execute("pick", {"bay": 3, "well": "H12"}))[
+        assert (await core.execute("pick", {"where": "3 H12"}))[
             "picked"
         ] is False  # empty well: data
         with pytest.raises(CoreRejected):
-            await core.execute("pick", {"bay": 9, "well": "A1"})  # no such bay
+            await core.execute("pick", {"where": "9 A1"})  # no such bay
         with pytest.raises(CoreRejected):
-            await core.execute("place", {"station": "scanner"})  # nothing held
+            await core.execute("place", {"where": "scanner"})  # nothing held
         with pytest.raises(CoreRejected):
             await core.execute("fly")
         other = CellCore(core.cfg)
         await other.connect()
         try:
-            first = asyncio.create_task(core.execute("pick", {"bay": 3, "well": "A1"}))
+            first = asyncio.create_task(core.execute("pick", {"where": "3 A1"}))
             while not ctl.status()["busy"]:  # wait until it runs
                 await asyncio.sleep(0)
             with pytest.raises(CoreRefused):  # busy
@@ -138,7 +138,7 @@ def test_outcomes_map_to_orca_errors():
             await first
             sim.admin({"cmd": "inject", "fault": "arm_collision"})
             with pytest.raises(CoreFailed):
-                await core.execute("place", {"bay": 3, "well": "A1"})
+                await core.execute("place", {"where": "3 A1"})
             with pytest.raises(CoreRefused):  # latched fault
                 await other.execute("home")
         finally:

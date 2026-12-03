@@ -20,7 +20,7 @@ The split is deliberate. The devices are kept simple: the arm moves to x, y, z a
 the instruments read or heat whatever is in front of them. No device is assumed to finish at once: an instrument
 acknowledges a command straight away and reports its completion later (a heat completes when the heater is stable
 at its target), matched to the request by an id. The controller on the Mac owns everything that knows the cell:
-the deck file (where each bay, well and station is), labware operations such as "pick 3 A1" or "place scanner",
+the deck, declared in code (where each bay, well and station is), labware operations such as "pick 3 A1" or "place scanner",
 and a small service that owns the hardware and runs one operation per instrument at a time. It also describes the
 cell to the planning agent over MCP (Model Context Protocol), so the agent carries no description of the cell of
 its own. Rack jobs are not in the controller: they are Orca workflows built from its operations.
@@ -91,7 +91,7 @@ plug-in. Orca and cheshire-drivers are source-available under the Server Side Pu
 repository uses them as dependencies only and includes none of their code.
 
 ## Status
-Tests cover the simulator (including the instruments' accept-then-complete protocol), the deck file against the
+Tests cover the simulator (including the instruments' accept-then-complete protocol), the declared deck against the
 simulated cell, labware operations, the controller service (one operation at a time, fault latch, invalid
 requests, API), its MCP endpoint (tools and REST, on the live stack) and the workcell CLI. Status of each part:
 
@@ -111,21 +111,25 @@ See `docs/architecture.md`, `docs/orca-integration.md`, `docs/simulator-vm.md`, 
 Directions this could grow in, kept here as a record of what the project does not do yet. None of them is
 planned.
 
-1. **Controller reflection.** The controller already describes itself over MCP (`controller/cell.py`), but the
-   instruments, steps and limits are written there by hand. Next, an engineer would declare them with decorators
-   on the operations they belong to, and a reflection engine would build the description from those. After that,
-   the agent's spec limits (`spec.py`) and the Orca topology (`agent/scheduler/cell.py`, `layout()`) would come
-   from the description too, so a different deck or an extra instrument would need no code change on the Orca
-   or agent side.
-2. **Evals.** Run the example requests in `examples/agent_requests/` as a set and score the results (the right
+1. **Racks per bay, named by the plan.** The controller declares its devices, operations, bays and rack types;
+   the agent plans and validates from them and Orca's driver layer is built from them. One thing still assumes
+   this cell: every bay holds the same rack (`controller/cells/simulator01/deck.py` puts `SBS96` in each). A plan
+   could name the rack it places in each bay, from the rack types the controller publishes.
+2. **A library of known hardware and labware, and more cells.** The controller already keeps each cell in its own
+   folder (`controller/cells/simulator01/`) and the kinds of device and rack types in `controller/library/`. Next:
+   each device type declares the operations it offers, with its native parameter ranges and results, so the
+   controller dispatches an operation to whichever instance offers it and a cell could have two heaters or another
+   balance just by declaring them; vial types next to the rack types; further cells (another simulator, real
+   hardware with taught positions and no admin port) as further folders, chosen with one setting (`--cell`).
+3. **Evals.** Run the example requests in `examples/agent_requests/` as a set and score the results (the right
    processes, steps and rules, a question where one is expected), to measure prompt and model changes.
-3. **Saved plans.** Save an approved spec and run it again later, from the window, without calling the model.
-4. **A time estimate before a run**, from operation timings measured on the simulator, shown with the job size.
-5. **Recovery after a stop.** A stopped run leaves a vial in an instrument or the gripper; a recovery step would
+4. **Saved plans.** Save an approved spec and run it again later, from the window, without calling the model.
+5. **A time estimate before a run**, from operation timings measured on the simulator, shown with the job size.
+6. **Recovery after a stop.** A stopped run leaves a vial in an instrument or the gripper; a recovery step would
    find it and put it back.
-6. **A richer rule vocabulary**: comparing a vial with the others (above the row average), or tests that combine
+7. **A richer rule vocabulary**: comparing a vial with the others (above the row average), or tests that combine
    two values.
-7. **The agent's own tools over MCP** (`submit_workflow`, `mark_plan_ready`), so other AI clients could plan
+8. **The agent's own tools over MCP** (`submit_workflow`, `mark_plan_ready`), so other AI clients could plan
    for the cell too; the cell's tools are already there.
 
 ## Acknowledgements

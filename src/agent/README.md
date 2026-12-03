@@ -26,7 +26,7 @@ Built step by step:
 | `inventory.py` | where the deck state comes from: the live controller, or a fixed demo deck |
 | `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready` (the cell's, `describe_cell` and `rack_inventory`, come from the controller over MCP) |
 | `planner.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
-| `validator.py` | the spec against the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
+| `validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
 | `ui.py` | the window (PySide6) |
 | `scheduler/` | Orca's driver plug-in for the workcell (`cell.py`, `core.py`) and Orca embedded in this process (`runtime.py`); see [`docs/orca-integration.md`](../../docs/orca-integration.md) |
@@ -60,8 +60,12 @@ words and the AI's replies are kept as plain text, so a conversation can even ca
 so the same class describes the spec to the AI, checks what it sends, and is what the compiler reads. A
 spec that does not fit is rejected with the exact field errors, and the AI corrects it.
 
-**The deck is checked in plain code.** `submit_workflow` also runs the validator: a missing rack, an empty row,
-a destination well already taken or two processes sharing wells come back to the AI as errors it can fix. Empty
+**The cell and the deck are checked in plain code.** The schema only gives the shape of a plan; nothing in it
+knows this cell. `submit_workflow` runs the validator, which reads the cell's capability model first: a bay the
+cell does not have, a well the rack in that bay does not have, a step no instrument offers, a value outside an
+operation's declared limits (heat at 150 C), or a rule testing a value no earlier step measures come back to the AI
+as errors naming the cell's limits. Then the deck: a missing rack, an empty row, a destination well already taken
+or two processes sharing wells. Empty
 wells inside a row are warnings: those wells are skipped, and the compiler builds threads only for wells that
 hold a vial. The deck is checked once more just before a run, since it may have changed since planning.
 

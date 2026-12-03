@@ -7,12 +7,12 @@ neighbours:
  host (Mac or Linux)                                                   container or VM
  ─────────────────────────────────────────────────────────────────    ────────────────────────
  agent        request -> AI (plans only) -> WorkflowSpec (data)
-                -> validator (the deck) -> a person approves
+                -> validator (the cell's model, the deck) -> a person approves
                 -> compiler -> Orca workflow
  agent/scheduler  Orca schedules one thread per vial over the arm
                 and the instruments; drivers call the controller
  controller   one owner of the hardware;  ── TCP ───────────────────>  simulator (devices)
-                deck file: names -> coordinates                        ros2: RViz view, noVNC
+                declared deck: names -> coordinates                    ros2: RViz view, noVNC
 ```
 
 **Simulator** (`simulator`, stdlib only): a world model (racks, vials, the gripper, the balance pan, station
@@ -22,7 +22,8 @@ gripper open/close; the instruments read or heat whatever stands in them. No dev
 stations. An admin port (sim only) loads racks, reports state and injects faults.
 
 **Controller** (`controller`), in layers:
-- `deck.py` + `decks/workcell.json`: bay/well addresses and station names -> arm coordinates and heights. On real
+- `deck.py` + `cells/simulator01/`: bay/well addresses and station names -> arm coordinates and heights, the
+  deck declared in code by the cell's folder (one folder per cell, a simulator or real hardware). On real
   hardware these would be taught positions. `simulator/config.py` is the physical truth; a test keeps the two
   in step.
 - `operations.py`: labware operations from device commands: `pick("3 A1")`, `place("scanner")`, `scan`, `weigh`,
@@ -31,9 +32,14 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
   (a second request is refused, not queued) and a fault latch (arm fault, lost reply or lost vial: everything is
   refused until `clear_fault`). It makes no decisions about samples.
 - `api.py`: newline-delimited JSON on :8700, e.g. `{"cmd": "pick", "where": "3 A1"}` -> `{"ok": true, ...}`.
+- `capabilities.py`: the declarations and their reflection. `library/hardware/` holds the device types (a client
+  per kind of device, `@device_type`), `library/labware.py` the rack types; a cell (`cells/<cell>/`) declares its
+  deck and its device instances (type, station, ports, settings such as the heater's range); every operation has
+  an `@operation` (parameters, results, an example). `reflect(cell)` reads them back into one capability model. The controller's locks and request checks come from it.
 - `cell.py` + `mcp_server.py`: the cell describes itself. An MCP endpoint (FastAPI, official MCP SDK) on :8710
-  in the same process publishes `describe_cell` (bays and rack geometry from the deck file, instruments, steps
-  and their limits) and `rack_inventory`; the planning agent takes its knowledge of the cell from there.
+  in the same process publishes `describe_cell` (the model in words: bays and rack geometry, instruments, their
+  operations and limits), `rack_inventory`, and the model as data (`/capabilities`); the planning agent takes its
+  knowledge of the cell from there.
 - `cli.py`: an interactive shell straight to the devices, for learning and debugging.
 
 **Rack jobs are workflows, not controller code.** Which vials, in what order, how many scan retries, what to do
@@ -43,14 +49,18 @@ with a vial that will not read: an Orca workflow composes these from the control
 at the cell and the deck with the tools the controller publishes over MCP (it carries no description of the
 cell itself) and hands in a `WorkflowSpec`: processes built from a fixed menu of steps
 (scan, weigh, heat), per-vial rules, destination wells, transit wells for swaps and routes decided mid-flight. The model never writes code. Plain code
-does everything that has to be right: the validator checks the spec against the live deck, a person approves it,
+does everything that has to be right: the validator checks the spec against the cell's published capability
+model (bays, racks, operations and their limits, measured values; none of them written in the agent) and the
+live deck, a person approves it,
 and the compiler builds the Orca topology and workflow and runs it. Per-vial decisions are made in plain code
 inside each vial's thread while it runs; no model is called during a run. A PySide6 window (Describe > Run) is
 the way in.
 
-**Scheduler** (`agent/scheduler`, inside the agent): Orca's driver plug-in, the cell as Orca resources. The arm
-is an Orca transporter (`CellArm`, teachpoints from the deck file); the code reader, balance and heater are
-separate Orca devices; rack wells are plate pads; every vial is labware with a thread of its own, so a vial can
+**Scheduler** (`agent/scheduler`, inside the agent): Orca's driver plug-in, the cell as Orca resources. Its
+driver layer is built once, when the connection to the controller is made, from the controller's declaration
+alone (no plan, no model): the arm as an Orca transporter (`CellArm`), one Orca device per declared instrument
+with a driver that offers exactly its declared operations, and station teachpoints from the declared positions.
+A plan only adds its rack wells as plate pads (the rack is labware, `controller/labware.py`); every vial is labware with a thread of its own, so a vial can
 sit in the heater while the arm serves others. `core.py` (Orca-free) maps each controller outcome for Orca:
 branchable results as data, busy/fault -> refused, bad request -> rejected, lost vial or arm fault -> failed,
 lost reply -> unknown. `runtime.py` embeds Orca in the agent's process. Orca itself is not modified.

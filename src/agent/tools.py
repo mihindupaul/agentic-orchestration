@@ -57,7 +57,7 @@ def make_tools(inventory: Inventory, box: PlanBox) -> list:
         box.attempts.append(checked)
         report = validate(checked, inventory)  # the deck as it is now
         if not report.ok:
-            raise ModelRetry("the deck cannot run this plan:\n" + report.text())
+            raise ModelRetry("the cell cannot run this plan:\n" + report.text())
         box.spec, box.report = checked, report
         box.ready, box.ready_note = False, ""  # a new spec has to be marked ready again
         moved = ", ".join(

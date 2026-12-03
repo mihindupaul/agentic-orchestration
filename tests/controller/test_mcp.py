@@ -42,8 +42,8 @@ def test_the_cell_describes_itself_over_mcp():
                 assert tools == {"describe_cell", "rack_inventory"}
                 cell = json.loads(text(await client.call_tool("describe_cell", {})))
                 assert cell["rack_bays"]["bays"] == list(range(1, 9))  # from the deck
-                assert cell["rack_bays"]["rows"] == "ABCDEFGH"
-                assert "25-100" in cell["instruments"]["heater"]
+                assert cell["rack_bays"]["racks"]["sbs96"]["rows"] == "ABCDEFGH"
+                assert "25-100 C" in cell["instruments"]["heater"]["operations"]["heat"]
                 rack = json.loads(
                     text(await client.call_tool("rack_inventory", {"bay": 1}))
                 )
@@ -53,6 +53,8 @@ def test_the_cell_describes_itself_over_mcp():
                 assert missing.is_error and "no bay 9" in text(missing)
             async with httpx.AsyncClient() as http:
                 assert (await http.get(rest + "describe")).json() == cell
+                model = (await http.get(rest + "capabilities")).json()
+                assert model == ctl.capabilities()
                 assert (await http.get(rest + "racks/1")).json() == rack
                 assert (await http.get(rest + "racks/9")).status_code == 404
 

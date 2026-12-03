@@ -2,8 +2,9 @@
 
 The devices are deliberately simple: every device listens on its own TCP port and speaks a short text protocol, and
 none of them knows about bays, wells or stations. The arm only takes coordinates. Everything that knows the cell
-lives here, on the Mac: the deck file [`decks/workcell.json`](decks/workcell.json) (where each bay, well and
-station is, and the safe, grip and dock heights) and the labware operations built on it.
+lives here, on the Mac: the cell's declaration in [`cells/simulator01/`](cells/simulator01) (its deck: where each
+bay, well and station is,
+and the safe, grip and dock heights), and the labware operations built on it.
 
 ```
  Mac                                                         simulator (container or VM)
@@ -16,12 +17,16 @@ station is, and the safe, grip and dock heights) and the labware operations buil
 
 | File | What it does |
 |---|---|
-| `deck.py`, `decks/workcell.json` | bay, well and station names -> coordinates and heights |
+| `deck.py` | bay, well and station names -> coordinates and heights (`Deck`, `Bay`, `Station`) |
+| `labware.py` | `RackType`: a rack's rows, columns, well names and well positions, defined once |
+| `cells/` | one folder per cell, a simulator or real hardware; `cells/simulator01/` is the only one for now: its deck, devices (ports, settings) and demo deck |
+| `library/` | known hardware and labware, for any cell: `hardware/` (a client per kind of device, `@device_type`), `labware.py` (`SBS96`) |
 | `devices.py` | the wire clients, one per device (optional `trace` callback: every line sent and its reply) |
 | `operations.py` | `Workcell`: pick, place, scan, weigh, heat ... by name |
 | `controller.py` | the service: one owner of the hardware, one operation at a time, a fault latch |
 | `api.py`, `__main__.py` | the service's JSON-lines API (`make ctl`, port 8700) and its one-shot client |
-| `cell.py` | what the cell is and can do, for a planner: bays and racks (from the deck), instruments, steps, limits |
+| `capabilities.py` | the `@device` and `@operation` decorators, and `reflect()`: the capability model read back from them |
+| `cell.py` | the capability model in words for a planner (`describe_cell`), and the demo deck (`DemoCell`) |
 | `mcp_server.py` | the MCP endpoint (`make ctl`, port 8710): the cell describes itself to the planning agent |
 | `cli.py` | an interactive shell straight to the devices, showing every wire line (`make cli`) |
 
@@ -40,12 +45,46 @@ python -m controller do scan
 **The MCP endpoint** is how the planning agent learns the cell. MCP (Model Context Protocol) is a standard way for
 an AI application to find and call tools another program offers; `make ctl` serves one at
 `http://127.0.0.1:8710/mcp/` (a FastAPI app with the official MCP SDK), in the service's own process. Its tools:
-`describe_cell` (bays, rack geometry, instruments, the steps and their limits) and `rack_inventory(bay)` (which
-wells hold vials now). The same answers as plain REST, to look at by hand:
+`describe_cell` (bays, rack geometry, instruments, their operations and limits) and `rack_inventory(bay)`
+(which wells hold vials now). The same answers as plain REST, to look at by hand, and the capability model
+itself as data:
 ```
 curl 127.0.0.1:8710/describe
+curl 127.0.0.1:8710/capabilities          # also: python -m controller do capabilities
 curl 127.0.0.1:8710/racks/3
 ```
+
+## Declaring capabilities
+
+What the cell can do is declared where it is implemented, and read back by reflection: nothing is written down a
+second time. Three places, each saying one thing:
+```python
+# library/hardware/heater.py: a kind of device, the client that speaks its protocol (nothing about any cell)
+@device_type("heater", role="instrument")
+class HeaterClient: ...
+
+# controller.py: an operation, which device it occupies, its parameters, results and an example result
+@operation(
+    uses="heater",
+    description="Heat the vial in the heater well; completes when ...",
+    params=[Param("celsius", "number", unit="C", limits="celsius")],  # the range: the heater's
+    results=[Result("target", "number", unit="C"), Result("celsius", "number", unit="C")],
+    example={"target": 40.0, "celsius": 40.0},
+)
+async def _op_heat(self, celsius): ...
+
+# cells/simulator01/devices.py: this cell's heater, where it stands, how to reach it, its own range
+Instance("heater", HeaterClient, "heats the vial standing in its well; ...", station="heater",
+         ports={"port": "heater"}, settings={"celsius": (25, 100)})
+```
+A cell's folder (`cells/<cell>/__init__.py`) gathers its deck, devices, ports and demo deck into one `CELL`;
+`cells.DEFAULT` is the one the controller runs (only `simulator01` for now). Another simulator or real hardware is
+another folder, using the same library or adding to it. `capabilities.reflect(cell)` collects everything into one
+model. From it come the controller's
+locks (which hardware an operation occupies), the checks on every request (heat at 150 C is refused before the
+heater is asked), the planner's `describe_cell`, and the `capabilities` the controller publishes. An `_op_` method
+without `@operation`, a declaration that does not match its method, a device standing at a station the deck does
+not have, or a limit no device setting gives is an error, not a silent gap.
 
 **The workcell shell** talks to the devices directly and prints each line it sends with the reply, so you see a
 name like `3 A1` turn into coordinates. Stop `make ctl` first: the shell does not go through the service.
@@ -65,7 +104,7 @@ workcell> heater off
 `help` lists everything: arm power, motion (`move`, `down`, `up`, `grip`, `release`), vials (`pick`, `place`),
 instruments (`scan`, `weigh`, `tare`, `heat`, `temp`, `heater off`), raw access, and simulator setup (`load`,
 `fault`). `run src/controller/cli_basics.txt` goes through each device on its own; `-c "enable; move home"`
-runs a few commands and exits. `--deck` points the shell at another deck file.
+runs a few commands and exits.
 
 ## The devices
 

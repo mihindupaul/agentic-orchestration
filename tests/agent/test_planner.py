@@ -22,6 +22,8 @@ from controller.mcp_server import Background  # noqa: E402
 from agent import DemoInventory, PlanningError, WorkflowSpec, plan_workflow  # noqa: E402
 from agent.planner import SETTINGS, SYSTEM_PROMPT  # noqa: E402
 from agent.tools import PlanBox, make_tools  # noqa: E402
+from agent.validator import validate  # noqa: E402
+from controller.library.labware import SBS96  # noqa: E402
 
 GOOD_SPEC = {
     "version": 1,
@@ -95,33 +97,66 @@ def tools_of(box=None):
 
 
 # ------------------------------------------------------------------------------------------- the spec
+def spec_errors(data: dict) -> str:
+    """What stops `data`: the schema's errors (the shape of a plan), else the validator's against the demo cell
+    (what this cell can do). Empty when nothing does."""
+    try:
+        checked = WorkflowSpec.model_validate(data)
+    except ValidationError as exc:
+        return str(exc)
+    return "\n".join(validate(checked, DemoInventory()).errors)
+
+
 def test_the_example_spec_is_valid_and_lists_its_wells():
     spec = WorkflowSpec.model_validate(GOOD_SPEC)
     assert (
-        spec.processes[0].source.positions()[:2] == ["C1", "C2"]
-        and len(spec.processes[0].source.positions()) == 24
+        spec.processes[0].source.positions(SBS96)[:2] == ["C1", "C2"]
+        and len(spec.processes[0].source.positions(SBS96)) == 24
     )
+    assert spec_errors(GOOD_SPEC) == ""
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        lambda s: s["processes"][1]["steps"][0].update(
-            celsius=150
-        ),  # above the heater's limit
         lambda s: s["processes"][0]["steps"].append({"op": "shake"}),  # no such step
-        lambda s: s["processes"][0]["source"].update(rows="CZ"),  # no row Z
         lambda s: s["processes"][0]["destination"].update(
             wells="mirror"
         ),  # only "same" exists
         lambda s: s.update(colour="blue"),  # unknown field: an error, not ignored
     ],
 )
-def test_the_spec_refuses_what_the_cell_cannot_do(change):
+def test_the_spec_refuses_what_is_not_a_plan(change):
     bad = json.loads(json.dumps(GOOD_SPEC))
     change(bad)
     with pytest.raises(ValidationError):
         WorkflowSpec.model_validate(bad)
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        (
+            lambda s: s["processes"][1]["steps"][0].update(celsius=150),
+            "celsius 150 is above 100 C",
+        ),  # the heater's declared limit
+        (
+            lambda s: s["processes"][0]["source"].update(rows="CZ"),
+            "has no Z",
+        ),  # the rack in bay 3 has rows A-H
+        (
+            lambda s: s["processes"][0].update(source={"bay": 9, "rows": "C"}),
+            "no bay 9",
+        ),
+    ],
+)
+def test_what_the_cell_cannot_do_is_refused_by_the_validator_not_the_schema(
+    change, error
+):
+    bad = json.loads(json.dumps(GOOD_SPEC))
+    change(bad)
+    WorkflowSpec.model_validate(bad)  # a well-formed plan ...
+    assert error in spec_errors(bad)  # ... that this cell cannot run
 
 
 # ------------------------------------------------------------------------------------------- the tools
@@ -165,10 +200,10 @@ def test_submit_workflow_shows_the_model_the_spec_schema():
     assert {"name", "summary", "processes"} <= set(
         schema["properties"]
     )  # the spec itself, not wrapped
+    celsius = schema["$defs"]["Heat"]["properties"]["celsius"]
     assert (
-        "Heat" in schema["$defs"]
-        and schema["$defs"]["Heat"]["properties"]["celsius"]["maximum"] == 100
-    )
+        "maximum" not in celsius and "describe_cell" in celsius["description"]
+    )  # the limits are the cell's
     assert submit.description.startswith("Hand in the finished workflow spec")
 
 
@@ -179,14 +214,14 @@ def test_a_rejected_spec_names_the_field_to_fix():
         "...", [[("submit_workflow", bad)], [("submit_workflow", GOOD_SPEC)]]
     )
     (name, text, error), (_, accepted, ok_error) = script.results
-    assert name == "submit_workflow" and error and "celsius" in text and "100" in text
+    assert name == "submit_workflow" and error and "celsius 150 is above 100 C" in text
     assert not ok_error and accepted.startswith(
         "accepted (scan_weigh: 24 vials, heat: 24 vials)"
     )
     assert result.spec.name == "rows_c_to_f" and result.report.ok
     assert (
-        result.submissions == 1
-    )  # the bad one never reached the function: the schema stopped it
+        result.submissions == 2
+    )  # the bad one reached the function: the validator stopped it, with the cell's limit
 
 
 # ------------------------------------------------------------------------------------------- the planner
@@ -361,7 +396,7 @@ def test_rules_decide_per_vial_and_the_first_match_wins():
     [
         (
             [{"op": "scan"}, RULED_HEAT],
-            "only a weigh step measures",
+            "tests grams, which no earlier step of the process measures",
         ),  # grams, but no weigh before
         (
             [{"op": "weigh"}, {"op": "scan"}, RULED_HEAT],
@@ -391,7 +426,7 @@ def test_rules_decide_per_vial_and_the_first_match_wins():
                     ],
                 },
             ],
-            "only code is text",
+            "starts_with compares text; grams is number",
         ),
         (
             [
@@ -404,7 +439,7 @@ def test_rules_decide_per_vial_and_the_first_match_wins():
                     ],
                 },
             ],
-            "less than or equal to 100",
+            "celsius 150 is above 100 C",
         ),
         (
             [
@@ -413,16 +448,13 @@ def test_rules_decide_per_vial_and_the_first_match_wins():
                     "rules": [{"when": {"value": "read", "eq": False}, "then": "skip"}],
                 }
             ],
-            "only a scan step",
+            "tests read, which no earlier step of the process measures",
         ),
     ],
 )
 def test_the_spec_checks_rules(steps, error):
-    if error is None:
-        WorkflowSpec.model_validate(ruled_spec(steps))
-    else:
-        with pytest.raises(ValidationError, match=error):
-            WorkflowSpec.model_validate(ruled_spec(steps))
+    errors = spec_errors(ruled_spec(steps))
+    assert errors == "" if error is None else error in errors
 
 
 # ------------------------------------------------------------------------------------------- example requests
@@ -533,10 +565,10 @@ def source(**kw):
 
 def test_a_source_is_rows_columns_or_chosen_wells():
     assert (
-        source(columns=[1, 12]).positions()[:3] == ["A1", "B1", "C1"]
-        and len(source(columns=[1, 12]).positions()) == 16
+        source(columns=[1, 12]).positions(SBS96)[:3] == ["A1", "B1", "C1"]
+        and len(source(columns=[1, 12]).positions(SBS96)) == 16
     )
-    assert source(wells=["a6", "B6"]).positions() == [
+    assert source(wells=["a6", "B6"]).positions(SBS96) == [
         "A6",
         "B6",
     ]  # normalised to upper case
@@ -544,7 +576,7 @@ def test_a_source_is_rows_columns_or_chosen_wells():
         source(rows="C").describe() == "rows C"
         and source(columns=[6]).describe() == "columns 6"
     )
-    assert source(columns=[6]).groups()[0] == (
+    assert source(columns=[6]).groups(SBS96)[0] == (
         "column 6",
         [f"{r}6" for r in "ABCDEFGH"],
     )
@@ -555,9 +587,9 @@ def test_a_source_is_rows_columns_or_chosen_wells():
     [
         ({}, "exactly one"),
         ({"rows": "C", "columns": [1]}, "exactly one"),
-        ({"columns": [13]}, "columns are 1 to 12"),
+        ({"columns": [0]}, "numbers from 1"),
         ({"columns": [2, 2]}, "each once"),
-        ({"wells": ["I1"]}, "A1 to H12"),
+        ({"wells": ["1A"]}, "names like A1"),
         ({"wells": ["A1", "A1"]}, "each once"),
     ],
 )

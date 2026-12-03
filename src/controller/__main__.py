@@ -1,6 +1,6 @@
 """controller: run the controller service, or send it one request.
 
-python -m controller serve  [--sim-host H] [--deck FILE] [--api-port 8700] [--mcp-port 8710]
+python -m controller serve  [--sim-host H] [--api-port 8700] [--mcp-port 8710]
 python -m controller status              python -m controller do describe
 python -m controller do pick 3 A1        python -m controller do place scanner
 python -m controller do scan             python -m controller do heat 60
@@ -15,14 +15,13 @@ import json
 
 from .api import ControllerClient, serve
 from .controller import Controller
-from .deck import Deck
 from .errors import ControllerError
 
 
 async def _serve(a) -> None:
     from .mcp_server import server_for
 
-    ctl = await Controller(a.sim_host, deck=Deck.load(a.deck)).start()
+    ctl = await Controller(a.sim_host).start()  # the cell: cells.DEFAULT
     server = await serve(ctl, a.api_host, a.api_port)
     mcp, sock = server_for(
         ctl, a.api_host, a.mcp_port
@@ -67,7 +66,6 @@ def main() -> None:
     ap.add_argument("cmd", choices=["serve", "status", "do"])
     ap.add_argument("words", nargs="*", help="for `do`: an operation and its arguments")
     ap.add_argument("--sim-host", default="127.0.0.1")
-    ap.add_argument("--deck", help="deck file (default: the packaged workcell deck)")
     ap.add_argument("--api-host", default="127.0.0.1")
     ap.add_argument("--api-port", type=int, default=8700)
     ap.add_argument("--mcp-port", type=int, default=8710)

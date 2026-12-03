@@ -10,7 +10,7 @@ routes for people and tests:
 
   MCP tools      describe_cell            the cell: bays, rack geometry, instruments, steps and their limits
                  rack_inventory(bay)      which wells of a bay hold vials now
-  REST           GET /describe, GET /racks/{bay}, GET /health
+  REST           GET /describe, GET /capabilities (the same as data), GET /racks/{bay}, GET /health
 
 `make ctl` serves it on :8710 beside the JSON API (:8700), in the controller's own process, so the tools ask the
 controller directly and the hardware keeps a single owner. Orca's drivers stay on the JSON API.
@@ -36,23 +36,24 @@ from .errors import ControllerError
 async def inventory(source, bay: int) -> dict:
     """A bay's rack as the planner reads it: the rack map plus counts per row and per column."""
     rack = await source.rack_map(int(bay))
-    geometry = source.deck.bay(int(bay))
-    rows = [chr(ord("A") + r) for r in range(geometry.rows)]
+    layout = source.deck.bay(int(bay)).rack  # the rack type standing there
     occupied = rack["occupied"]
     return {
         **rack,
+        "rack_type": layout.name,
         "count": len(occupied),
-        "vials_per_row": {row: sum(w[0] == row for w in occupied) for row in rows},
+        "vials_per_row": {
+            row: sum(w[0] == row for w in occupied) for row in layout.row_letters
+        },
         "vials_per_column": {
-            col: sum(w[1:] == str(col) for w in occupied)
-            for col in range(1, geometry.cols + 1)
+            col: sum(w[1:] == str(col) for w in occupied) for col in layout.columns
         },
     }
 
 
 def make_mcp(source) -> MCPServer:
-    """The MCP tools over `source`: anything with a `deck`, `describe()` and `async rack_map(bay)`, i.e. the
-    live `Controller` or a `DemoCell`."""
+    """The MCP tools over `source`: anything with a `deck`, `describe()`, `capabilities()` and
+    `async rack_map(bay)`, i.e. the live `Controller` or a `DemoCell`."""
     server = MCPServer(
         "workcell",
         instructions="The workcell describes itself: call describe_cell before planning, and "
@@ -108,6 +109,10 @@ def make_app(source) -> FastAPI:
     @app.get("/describe")
     def describe() -> dict:
         return source.describe()
+
+    @app.get("/capabilities")
+    def capabilities() -> dict:
+        return source.capabilities()
 
     @app.get("/racks/{bay}")
     async def rack(bay: int) -> dict:
