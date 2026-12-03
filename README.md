@@ -56,20 +56,6 @@ https://github.com/user-attachments/assets/27596fc6-7301-4037-9c60-302a8f8093b3
 Both prompts are in [`examples/agent_requests/`](examples/agent_requests/) (`01_single_flow`, `02_3_flows`), so the
 comparison can be run again on the simulator.
 
-## Built on Orca
-The workflow layer is [Orca](https://github.com/Cheshire-Labs/orca) by [Cheshire Labs](https://cheshirelabs.io), a lab
-automation scheduler and workflow orchestrator, with its driver layer
-[cheshire-drivers](https://github.com/Cheshire-Labs/cheshire-drivers). The plug-in in `src/agent/scheduler` presents
-the workcell to Orca as an arm (a transporter) and three instruments (devices). The agent's compiler turns each
-plan into an Orca workflow, one thread per vial, and Orca schedules every thread over the shared arm and
-instruments, live on the simulator through the controller. See
-[`docs/orca-integration.md`](docs/orca-integration.md) for how it fits together and what was learned on the way.
-
-Thanks to Cheshire Labs: Orca's reservation-based scheduling and clear driver interfaces made it possible to
-orchestrate this workcell without changing a line of Orca, and its source and examples were the guide for the
-plug-in. Orca and cheshire-drivers are source-available under the Server Side Public License (SSPL-1.0); this
-repository uses them as dependencies only and includes none of their code.
-
 ## The AI planning agent
 `src/agent` is an AI agent that turns a request in plain words into a run on the cell. The AI is an LLM, Claude by
 default or Gemini, through [Pydantic AI](https://github.com/pydantic/pydantic-ai)'s agent loop (pick the model under ⚙ in the
@@ -89,6 +75,20 @@ state and every vial's status, and stop the run if needed. Off-topic questions g
 planning. See
 [`src/agent/README.md`](src/agent/README.md) for how it works and why, and
 [`examples/agent_requests/`](examples/agent_requests/) for requests to try.
+
+## Built on Orca
+The workflow layer is [Orca](https://github.com/Cheshire-Labs/orca) by [Cheshire Labs](https://cheshirelabs.io), a lab
+automation scheduler and workflow orchestrator, with its driver layer
+[cheshire-drivers](https://github.com/Cheshire-Labs/cheshire-drivers). The plug-in in `src/agent/scheduler` presents
+the workcell to Orca as an arm (a transporter) and three instruments (devices). The agent's compiler turns each
+plan into an Orca workflow, one thread per vial, and Orca schedules every thread over the shared arm and
+instruments, live on the simulator through the controller. See
+[`docs/orca-integration.md`](docs/orca-integration.md) for how it fits together and what was learned on the way.
+
+Thanks to Cheshire Labs: Orca's reservation-based scheduling and clear driver interfaces made it possible to
+orchestrate this workcell without changing a line of Orca, and its source and examples were the guide for the
+plug-in. Orca and cheshire-drivers are source-available under the Server Side Public License (SSPL-1.0); this
+repository uses them as dependencies only and includes none of their code.
 
 ## Status
 Tests cover the simulator (including the instruments' accept-then-complete protocol), the deck file against the
