@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 
-from ...devices import LineConn
+from ..protocols import LineConn
 from ...errors import DeviceError
 
 

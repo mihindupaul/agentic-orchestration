@@ -10,7 +10,9 @@ from controller.capabilities import (
     Instance,
     Param,
     Result,
+    commands,
     device_type,
+    hardware,
     operation,
     operations,
     reflect,
@@ -108,6 +110,54 @@ def test_a_cell_declares_its_devices_and_their_settings():
         reflect(with_heater(type=object))
     assert DEFAULT.instance("heater").type is HeaterClient and DEFAULT.admin == "admin"
     assert isinstance(DEFAULT.instance("arm"), Instance)
+
+
+def test_a_hardware_module_implements_every_command_of_its_kind_in_its_own_protocol():
+    """A module is a kind (its commands) plus a protocol (its connections): one that leaves a command out is
+    refused when it is declared, and another protocol is one argument of `@hardware`."""
+    from controller.library.hardware import HeaterClient
+    from controller.library.kinds import Heater
+    from controller.library.protocols import LineConn, TaggedConn
+
+    assert commands(Heater) == ["status", "heat", "off", "temperature"]
+    with pytest.raises(
+        TypeError, match="does not implement off, temperature of the heater kind"
+    ):
+
+        @hardware(protocol=TaggedConn)
+        class HalfHeater(Heater):
+            async def status(self): ...
+
+            async def heat(self, celsius): ...
+
+    @hardware(protocol=LineConn, ports=("line",), timeout_s=5.0)
+    class PlainLineHeater(
+        HeaterClient
+    ):  # the same commands, over a one-at-a-time line protocol
+        pass
+
+    heater = Instance(
+        "heater", PlainLineHeater, "x", station="heater", ports={"line": "heater"}
+    )
+    client = heater.connect_to("127.0.0.1", {"heater": 1234})
+    assert isinstance(client.line, LineConn) and client.connections == {
+        "heater": client.line
+    }
+    assert (client.line.port, client.line.timeout_s) == (1234, 5.0)
+    arm = DEFAULT.instance("arm").connect_to("127.0.0.1", DEFAULT.ports)
+    assert set(arm.connections) == {"dashboard", "motion"}
+
+    import dataclasses
+
+    wrong = dataclasses.replace(DEFAULT.instance("heater"), ports={"port": "heater"})
+    cell = dataclasses.replace(
+        DEFAULT,
+        devices=tuple(wrong if d.name == "heater" else d for d in DEFAULT.devices),
+    )
+    with pytest.raises(ValueError, match="has the ports line"):
+        reflect(cell)
+    with pytest.raises(TypeError, match="no @hardware"):
+        dataclasses.replace(wrong, type=Heater).connect_to("127.0.0.1", {})
 
 
 def test_requests_are_checked_against_the_declaration_before_any_device_is_asked():

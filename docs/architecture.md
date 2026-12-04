@@ -32,8 +32,10 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
   (a second request is refused, not queued) and a fault latch (arm fault, lost reply or lost vial: everything is
   refused until `clear_fault`). It makes no decisions about samples.
 - `api.py`: newline-delimited JSON on :8700, e.g. `{"cmd": "pick", "where": "3 A1"}` -> `{"ok": true, ...}`.
-- `capabilities.py`: the declarations and their reflection. `library/hardware/` holds the device types (a client
-  per kind of device, `@device_type`), `library/labware.py` the rack types; a cell (`cells/<cell>/`) declares its
+- `capabilities.py`: the declarations and their reflection. `library/kinds.py` holds the kinds of device and their
+  commands (`@device_type`, `@command`), `library/protocols.py` the wire protocols, `library/hardware/` the
+  hardware modules (each implements a kind's commands in its own protocol, `@hardware`), `library/labware.py`
+  the rack types; a cell (`cells/<cell>/`) declares its
   deck and its device instances (type, station, ports, settings such as the heater's range); every operation has
   an `@operation` (parameters, results, an example). `reflect(cell)` reads them back into one capability model. The controller's locks and request checks come from it.
 - `cell.py` + `mcp_server.py`: the cell describes itself. An MCP endpoint (FastAPI, official MCP SDK) on :8710

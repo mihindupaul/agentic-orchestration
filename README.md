@@ -129,8 +129,6 @@ planned.
    find it and put it back.
 7. **A richer rule vocabulary**: comparing a vial with the others (above the row average), or tests that combine
    two values.
-8. **The agent's own tools over MCP** (`submit_workflow`, `mark_plan_ready`), so other AI clients could plan
-   for the cell too; the cell's tools are already there.
 
 ## Acknowledgements
 Orca builds on the work of the [PyLabRobot](https://github.com/PyLabRobot/pylabrobot) community. The agent's

@@ -62,8 +62,8 @@ class Workcell:
             await self._read_pose()
         if t.xy != self.xy or self.z != safe:
             if self.z != safe:
-                await self.arm.move_l(*self.xy, safe)
-            await self.arm.move_l(*t.xy, safe)
+                await self.arm.move(*self.xy, safe)
+            await self.arm.move(*t.xy, safe)
             await self.arm.sync()
         self.at, self.xy, self.z = t, t.xy, safe
         return t
@@ -72,7 +72,7 @@ class Workcell:
         if self.xy is None:
             await self._read_pose()
         if z != self.z:
-            await self.arm.move_l(*self.xy, z)
+            await self.arm.move(*self.xy, z)
             await self.arm.sync()
             self.z = z
 
@@ -87,12 +87,12 @@ class Workcell:
 
     async def grip(self) -> bool:
         """Close the gripper; True when it holds a vial."""
-        await self.arm.tool(True)
+        await self.arm.grip(True)
         await self.arm.sync()
         return await self.arm.holding()
 
     async def release(self) -> None:
-        await self.arm.tool(False)
+        await self.arm.grip(False)
         await self.arm.sync()
 
     async def holding(self) -> bool:
@@ -115,7 +115,7 @@ class Workcell:
         if await self.arm.holding():
             raise OperationError("already holding a vial")
         await self.go(t)
-        await self.arm.tool(False)
+        await self.arm.grip(False)
         await self._to_z(t.work_z)
         held = await self.grip()
         await self.up()
@@ -142,7 +142,7 @@ class Workcell:
     # ---------------------------------------------------------- instruments
     async def scan(self) -> str | None:
         """Read the code of the vial in the scanner; None for a no-read."""
-        return await self.dev.scanner.trigger()
+        return await self.dev.scanner.read()
 
     async def heat(self, celsius: float) -> dict:
         """Heat the heater well to `celsius` and return when the heater reports it reached: stable at the
@@ -151,7 +151,7 @@ class Workcell:
         return {"target": float(celsius), "celsius": current}
 
     async def temperature(self) -> dict:
-        current, target, state = await self.dev.heater.read()
+        current, target, state = await self.dev.heater.temperature()
         return {
             "celsius": current,
             "target": target,
@@ -164,7 +164,7 @@ class Workcell:
 
     async def weigh(self) -> float:
         """Stable reading in grams."""
-        return await self.dev.balance.weigh_stable()
+        return await self.dev.balance.weigh()
 
     async def tare(self) -> None:
         await self.dev.balance.tare()

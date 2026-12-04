@@ -209,7 +209,7 @@ class WorkcellShell(cmd.Cmd):
         """status              Arm mode, pose and gripper, plus each instrument's state."""
         arm, dev = self.cell.arm, self.cell.dev
         for coro in (
-            arm.mode(),
+            arm.status(),
             arm.pose(),
             arm.holding(),
             dev.scanner.status(),

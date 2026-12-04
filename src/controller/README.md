@@ -20,8 +20,8 @@ and the safe, grip and dock heights), and the labware operations built on it.
 | `deck.py` | bay, well and station names -> coordinates and heights (`Deck`, `Bay`, `Station`) |
 | `labware.py` | `RackType`: a rack's rows, columns, well names and well positions, defined once |
 | `cells/` | one folder per cell, a simulator or real hardware; `cells/simulator01/` is the only one for now: its deck, devices (ports, settings) and demo deck |
-| `library/` | known hardware and labware, for any cell: `hardware/` (a client per kind of device, `@device_type`), `labware.py` (`SBS96`) |
-| `devices.py` | the wire clients, one per device (optional `trace` callback: every line sent and its reply) |
+| `library/` | known hardware and labware, for any cell: `kinds.py` (kinds of device and their commands, `@device_type`, `@command`), `protocols.py` (wire protocols), `hardware/` (modules: a kind implemented in a protocol, `@hardware`), `labware.py` (`SBS96`) |
+| `devices.py` | the cell's devices connected, one hardware module each (optional `trace` callback: every line sent and its reply) |
 | `operations.py` | `Workcell`: pick, place, scan, weigh, heat ... by name |
 | `controller.py` | the service: one owner of the hardware, one operation at a time, a fault latch |
 | `api.py`, `__main__.py` | the service's JSON-lines API (`make ctl`, port 8700) and its one-shot client |
@@ -57,11 +57,19 @@ curl 127.0.0.1:8710/racks/3
 ## Declaring capabilities
 
 What the cell can do is declared where it is implemented, and read back by reflection: nothing is written down a
-second time. Three places, each saying one thing:
+second time. Four places, each saying one thing:
 ```python
-# library/hardware/heater.py: a kind of device, the client that speaks its protocol (nothing about any cell)
+# library/kinds.py: a kind of device and the commands any device of the kind answers, whoever made it
 @device_type("heater", role="instrument")
-class HeaterClient: ...
+class Heater(Hardware):
+    @command
+    async def heat(self, celsius) -> float: ...
+
+# library/hardware/heater.py: a module that implements the kind, every command, in the protocol it speaks
+@hardware(protocol=TaggedConn, ports=("line",))
+class HeaterClient(Heater):
+    async def heat(self, celsius):
+        reply = await self.line.ask(f"HEAT,{num(celsius)}") ...
 
 # controller.py: an operation, which device it occupies, its parameters, results and an example result
 @operation(
@@ -75,7 +83,7 @@ async def _op_heat(self, celsius): ...
 
 # cells/simulator01/devices.py: this cell's heater, where it stands, how to reach it, its own range
 Instance("heater", HeaterClient, "heats the vial standing in its well; ...", station="heater",
-         ports={"port": "heater"}, settings={"celsius": (25, 100)})
+         ports={"line": "heater"}, settings={"celsius": (25, 100)})
 ```
 A cell's folder (`cells/<cell>/__init__.py`) gathers its deck, devices, ports and demo deck into one `CELL`;
 `cells.DEFAULT` is the one the controller runs (only `simulator01` for now). Another simulator or real hardware is
@@ -84,7 +92,13 @@ model. From it come the controller's
 locks (which hardware an operation occupies), the checks on every request (heat at 150 C is refused before the
 heater is asked), the planner's `describe_cell`, and the `capabilities` the controller publishes. An `_op_` method
 without `@operation`, a declaration that does not match its method, a device standing at a station the deck does
-not have, or a limit no device setting gives is an error, not a silent gap.
+not have, or a limit no device setting gives is an error, not a silent gap. So is a hardware module that leaves
+a command of its kind out, or a device whose ports are not the module's.
+
+Hardware from another maker, speaking another dialect, is another module of the same kind: it overrides the
+kind's commands in its own protocol (an existing one of `library/protocols.py`, or a new class there with `open`,
+`ask` and `close`), and a cell declares it in place of the old one. The controller's operations call only the
+kind's commands, so nothing else changes.
 
 **The workcell shell** talks to the devices directly and prints each line it sends with the reply, so you see a
 name like `3 A1` turn into coordinates. Stop `make ctl` first: the shell does not go through the service.

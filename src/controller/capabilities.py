@@ -1,16 +1,22 @@
 """What the controller can do, declared where it is implemented, and read back by reflection.
 
-What a controller can do is stated where it is implemented, in three places:
+What a controller can do is stated where it is implemented, in four places:
 
-  @device_type("heater", role="instrument")        library/hardware: a kind of device, the client that speaks its
-  class HeaterClient: ...                          protocol (nothing about any cell)
+  @device_type("heater", role="instrument")        library/kinds.py: a kind of device and its commands, what the
+  class Heater(Hardware):                          controller may ask of any heater, whoever made it
+      @command
+      async def heat(self, celsius) -> float: ...
+
+  @hardware(protocol=TaggedConn, ports=("line",))  library/hardware: a module that implements the kind, every
+  class HeaterClient(Heater):                      command overridden in the protocol it speaks (nothing about
+      async def heat(self, celsius): ...           any cell)
 
   @operation(uses="heater", description="...",     controller.py: something a client may ask for, what it needs
              params=[Param("celsius", "number", unit="C", limits="celsius")],    (limits: from the instance)
              results=[Result("celsius", "number", unit="C")], example={"target": 40.0, "celsius": 40.0})
   async def _op_heat(self, celsius): ...
 
-  Cell(deck=..., devices=[Instance("heater", HeaterClient, station="heater", ports={"port": "heater"},
+  Cell(deck=..., devices=[Instance("heater", HeaterClient, station="heater", ports={"line": "heater"},
                                     settings={"celsius": (25, 100)}), ...])
                                                    cells/<cell>: this cell's deck and devices, how to reach them
 
@@ -148,7 +154,9 @@ class DeviceType:
 
 
 def device_type(kind: str, *, role: str):
-    """Class decorator for a device client of the library: the kind of device it speaks to."""
+    """Class decorator for a kind of device (`library/kinds.py`): what the controller can ask of any device of
+    this kind, whoever made it. Its methods marked `@command` are what every hardware module of the kind
+    implements."""
     if role not in ("arm", "instrument"):
         raise ValueError(f"device type {kind}: role must be 'arm' or 'instrument'")
 
@@ -159,18 +167,70 @@ def device_type(kind: str, *, role: str):
     return mark
 
 
+def command(fn):
+    """Marks a method of a device kind as a command: every hardware module of the kind overrides it in its own
+    protocol (`@hardware` refuses a module that does not)."""
+    fn.__command__ = True
+    return fn
+
+
+def commands(cls) -> list:
+    """The commands of the kind `cls` is or implements, in declaration order."""
+    names = []
+    for base in reversed(cls.__mro__):
+        for name, value in vars(base).items():
+            if getattr(value, "__command__", False) and name not in names:
+                names.append(name)
+    return names
+
+
+@dataclass(frozen=True)
+class Wiring:
+    """How a hardware module is reached: its protocol (a connection class of `library/protocols.py`), one
+    connection per port, and how long a reply may take."""
+
+    protocol: type
+    ports: tuple
+    timeout_s: float
+
+
+def hardware(*, protocol: type, ports: tuple = ("line",), timeout_s: float = 30.0):
+    """Class decorator for a hardware module of the library (`library/hardware/`): a class that implements a
+    kind of device, every one of its commands, in the protocol this module speaks."""
+
+    def mark(cls):
+        kind = getattr(cls, "__device_type__", None)
+        if kind is None:
+            raise TypeError(
+                f"{cls.__name__} implements no kind of device (@device_type)"
+            )
+        missing = [
+            n for n in commands(cls) if getattr(getattr(cls, n), "__command__", False)
+        ]
+        if missing:
+            raise TypeError(
+                f"{cls.__name__} does not implement {', '.join(missing)} of the {kind.kind} kind"
+            )
+        cls.__hardware__ = Wiring(protocol, tuple(ports), timeout_s)
+        return cls
+
+    return mark
+
+
 @dataclass(frozen=True)
 class Instance:
-    """One device of a cell: a device type of the library, its name in this cell, where it stands, how to reach
-    it, and its own settings (limits its operations take, e.g. {"celsius": (25, 100)})."""
+    """One device of a cell: a hardware module of the library, its name in this cell, where it stands, how to
+    reach it, and its own settings (limits its operations take, e.g. {"celsius": (25, 100)})."""
 
     name: str
-    type: type  # a library client class, marked with @device_type
+    type: type  # a hardware module of the library, marked with @hardware
     description: str
     station: str | None = (
         None  # the deck station an instrument stands at; the arm has none
     )
-    ports: dict = field(default_factory=dict)  # client argument -> the cell's port name
+    ports: dict = field(
+        default_factory=dict
+    )  # the module's port -> the cell's port name
     settings: dict = field(default_factory=dict)
 
     @property
@@ -180,11 +240,17 @@ class Instance:
             raise TypeError(f"{self.type.__name__} has no @device_type declaration")
         return declared
 
+    @property
+    def wiring(self) -> Wiring:
+        declared = getattr(self.type, "__hardware__", None)
+        if declared is None:
+            raise TypeError(f"{self.type.__name__} has no @hardware declaration")
+        return declared
+
     def connect_to(self, host: str, ports: dict, trace=None):
-        """The client for this device at `host`, with the cell's `ports` (port name -> number)."""
-        return self.type(
-            host, **{arg: ports[name] for arg, name in self.ports.items()}, trace=trace
-        )
+        """The module for this device at `host`, with the cell's `ports` (port name -> number)."""
+        numbers = {port: ports[self.ports[port]] for port in self.wiring.ports}
+        return self.type(host, numbers, name=self.name, trace=trace)
 
 
 @dataclass(frozen=True)
@@ -256,6 +322,10 @@ def devices(cell: Cell) -> dict:
     found = {}
     for inst in cell.devices:
         role = inst.kind.role
+        if set(inst.ports) != set(inst.wiring.ports):
+            raise ValueError(
+                f"device {inst.name}: {inst.type.__name__} has the ports {', '.join(inst.wiring.ports)}"
+            )
         if (role == "instrument") != (inst.station is not None):
             raise ValueError(
                 f"device {inst.name}: an instrument has a station, the arm has none"

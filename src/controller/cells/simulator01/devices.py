@@ -1,4 +1,4 @@
-"""simulator01's devices: which library device types it has, where each stands, and how to reach it.
+"""simulator01's devices: which hardware modules of the library it has, where each stands, and how to reach it.
 
 The ports are the simulator's (src/simulator), on the host the controller is given (127.0.0.1 for the container,
 the VM's address for the UTM VM). The heater's temperature range is this heater's: the `heat` operation takes its
@@ -24,28 +24,28 @@ DEVICES = (
         "arm",
         ArmClient,
         "moves one vial at a time between rack wells and the instruments' stations",
-        ports={"dashboard_port": "arm_dashboard", "motion_port": "arm_motion"},
+        ports={"dashboard": "arm_dashboard", "motion": "arm_motion"},
     ),
     Instance(
         "balance",
         BalanceClient,
         "weighs the vial set down on its pan; holds one vial at a time",
         station="balance",
-        ports={"port": "balance"},
+        ports={"line": "balance"},
     ),
     Instance(
         "scanner",
         ScannerClient,
         "reads the 2D code on the bottom of the vial standing in its well; holds one vial at a time",
         station="scanner",
-        ports={"port": "scanner"},
+        ports={"line": "scanner"},
     ),
     Instance(
         "heater",
         HeaterClient,
         "heats the vial standing in its well; holds one vial at a time, and the arm is free while it heats",
         station="heater",
-        ports={"port": "heater"},
+        ports={"line": "heater"},
         settings={"celsius": (25, 100)},  # the range this heater accepts
     ),
 )

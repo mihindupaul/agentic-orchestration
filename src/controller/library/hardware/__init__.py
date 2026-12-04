@@ -1,4 +1,6 @@
-"""Device types: one module per kind of device, each with the client that speaks its protocol."""
+"""Hardware modules: each implements a kind of device (`library/kinds.py`) in the protocol it speaks
+(`library/protocols.py`), declared with `@hardware`. These are the modules of the simulated workcell; other
+hardware is another module here, of the same kind or a new one."""
 
 from .arm import ArmClient
 from .balance import BalanceClient

@@ -1,42 +1,24 @@
-"""The arm's command protocol: a SCARA arm on two TCP ports (dashboard and motion), DOBOT-style commands.
+"""A SCARA arm module on two line ports (dashboard and motion), DOBOT-style commands.
 
-A device type of the library: a cell declares an arm instance of this type with its ports
+Implements the `Arm` kind (`library/kinds.py`); a cell declares an arm of this module with its two ports
 (`cells/<cell>/devices.py`)."""
 
 from __future__ import annotations
 
 import re
 
-from ...capabilities import device_type
-from ...devices import LineConn, _num
+from ...capabilities import hardware
 from ...errors import ArmFault, DeviceError
+from ..kinds import Arm
+from ..protocols import LineConn, num
 
 MODE_DISABLED, MODE_IDLE, MODE_RUNNING, MODE_ERROR, MODE_COLLISION = 4, 5, 7, 9, 11
 _ARM_REPLY = re.compile(r"^(-?\d+),\{(.*?)\},")
 
 
-@device_type("scara_arm", role="arm")
-class ArmClient:
+@hardware(protocol=LineConn, ports=("dashboard", "motion"), timeout_s=60.0)
+class ArmClient(Arm):
     """DOBOT-style command set. Motion is queued by the arm; `sync()` waits for it to finish."""
-
-    def __init__(
-        self,
-        host: str,
-        dashboard_port: int,
-        motion_port: int,
-        timeout_s: float = 60.0,
-        trace=None,
-    ):
-        self.dash = LineConn(host, dashboard_port, timeout_s, "dashboard", trace)
-        self.motion = LineConn(host, motion_port, timeout_s, "motion", trace)
-
-    async def connect(self) -> None:
-        await self.dash.open()
-        await self.motion.open()
-
-    async def close(self) -> None:
-        await self.dash.close()
-        await self.motion.close()
 
     async def _cmd(self, conn: LineConn, text: str) -> tuple:
         raw = await conn.ask(text)
@@ -54,39 +36,42 @@ class ArmClient:
         return values
 
     async def enable(self) -> None:
-        await self._ok(self.dash, "EnableRobot()")
+        await self._ok(self.dashboard, "EnableRobot()")
 
     async def disable(self) -> None:
-        await self._ok(self.dash, "DisableRobot()")
+        await self._ok(self.dashboard, "DisableRobot()")
 
     async def clear_error(self) -> None:
-        await self._ok(self.dash, "ClearError()")
+        await self._ok(self.dashboard, "ClearError()")
 
     async def emergency_stop(self) -> None:
-        await self._ok(self.dash, "EmergencyStop()")
+        await self._ok(self.dashboard, "EmergencyStop()")
 
     async def speed(self, percent: int) -> None:
-        await self._ok(self.dash, f"SpeedFactor({int(percent)})")
+        await self._ok(self.dashboard, f"SpeedFactor({int(percent)})")
+
+    async def status(self) -> str:
+        return f"mode {await self.mode()}"
 
     async def mode(self) -> int:
-        return int(await self._ok(self.dash, "RobotMode()"))
+        return int(await self._ok(self.dashboard, "RobotMode()"))
 
     async def pose(self) -> tuple:
         return tuple(
-            float(v) for v in (await self._ok(self.dash, "GetPose()")).split(",")
+            float(v) for v in (await self._ok(self.dashboard, "GetPose()")).split(",")
         )
 
     async def error_id(self) -> int:
-        return int(await self._ok(self.dash, "GetErrorID()"))
+        return int(await self._ok(self.dashboard, "GetErrorID()"))
 
-    async def move_l(self, x: float, y: float, z: float, r: float = 0.0) -> None:
-        await self._ok(self.motion, f"MovL({_num(x)},{_num(y)},{_num(z)},{_num(r)})")
+    async def move(self, x: float, y: float, z: float, r: float = 0.0) -> None:
+        await self._ok(self.motion, f"MovL({num(x)},{num(y)},{num(z)},{num(r)})")
 
-    async def tool(self, close: bool) -> None:
+    async def grip(self, close: bool) -> None:
         await self._ok(self.motion, f"ToolDO(1,{1 if close else 0})")
 
     async def holding(self) -> bool:
-        return (await self._ok(self.dash, "ToolDI(1)")) == "1"
+        return (await self._ok(self.dashboard, "ToolDI(1)")) == "1"
 
     async def sync(self) -> None:
         """Wait for queued motion and raise ArmFault if the arm ended up in an error state."""

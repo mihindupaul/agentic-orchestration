@@ -18,7 +18,7 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | Path | What | Read before changing it |
 |---|---|---|
 | `src/simulator/` | the device simulator (stdlib only) | `docs/assumptions.md` |
-| `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices, ports), the library of known hardware and labware (`library/`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
+| `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices, ports), the library of known hardware and labware (`library/`: kinds of device, wire protocols, hardware modules, rack types), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
 | `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` | its `README.md` |
 | `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
@@ -83,8 +83,8 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - The agent carries no description of the cell: what the cell is, its limits and its deck come from the
   controller's MCP endpoint (`describe_cell`, `rack_inventory`). Cell facts are declared in the controller, never
   in the agent, its spec schema or its prompt (the validator checks a spec against the published model): a cell's
-  deck, devices, ports and settings in its folder (`controller/cells/<cell>/`), kinds of device and rack types in
-  the library (`controller/library/`), and an `@operation` on every `_op_` method.
+  deck, devices, ports and settings in its folder (`controller/cells/<cell>/`), kinds of device, protocols, hardware modules and rack
+  types in the library (`controller/library/`), and an `@operation` on every `_op_` method.
 - Python >= 3.10; stdlib only for the simulator. The controller's operations, devices and JSON API stay stdlib;
   its MCP endpoint uses FastAPI, uvicorn and the official MCP SDK (`mcp`). Time-dependent tests use
   `Timing(time_scale=5000)`.
