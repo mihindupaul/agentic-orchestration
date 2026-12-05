@@ -1,6 +1,6 @@
 """The agent's window: plan with the AI in a chat, run the plan on the cell, watch it, stop it.
 
-    .venv-orca/bin/python -m agent.ui
+    .venv/bin/python -m agent.ui
 
 Two steps, one page each, with a step bar on top:
 

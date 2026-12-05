@@ -78,7 +78,7 @@ with a driver that offers exactly its declared operations, and station teachpoin
 A plan only adds its rack wells as plate pads (the rack is labware, `controller/labware.py`); every vial is labware with a thread of its own, so a vial can
 sit in the heater while the arm serves others. `core.py` (Orca-free) maps each controller outcome for Orca:
 branchable results as data, busy/fault -> refused, bad request -> rejected, lost vial or arm fault -> failed,
-lost reply -> unknown. `runtime.py` embeds Orca in the agent's process. Orca itself is not modified.
+lost reply -> unknown. `embedded.py` embeds Orca's runtime in the agent's process (no daemon, no orca-client). Orca itself is not modified.
 
 **Visualisation** (`ros2/`): a ROS 2 node hosts the simulator and publishes the arm, racks, vials and instrument
 activity to RViz, viewed in the browser over noVNC. It runs in a container by default, or in a VM. The host side

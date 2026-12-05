@@ -21,7 +21,7 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | `src/plr_simulator_drivers/` | PyLabRobot-style drivers for the simulator's devices (arm, balance, heater, code reader, admin channel); PyLabRobot and stdlib only, never imports the controller | `docs/plr-drivers.md` |
 | `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices (kind + driver), ports, operations, what driver errors mean), the kinds of device (`kinds.py`), rack types (`labware.py`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
 | `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` and the window's parts (`rack_dialogs.py`, `plan_view.py`, `settings_dialog.py`, `workers.py`) | its `README.md` |
-| `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
+| `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded in-process (`embedded.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
 | `examples/agent_requests/` | example requests as text files (`# expect: plan` or `no plan`) | its `README.md` |
 | `tests/` | one folder per package, the real stack in-process | the testing pattern below |
@@ -31,10 +31,9 @@ pick place scan weigh tare heat temperature heater_off`); `set_rack(bay, rack_ty
 until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well -> `GripperEmpty` (not a fault).
 
 ## Commands
-- `make install` installs the simulator, controller and pytest into the active Python (e.g. a `.venv`);
-  `make orca-install` creates `.venv-orca` with everything: Orca, the agent and its window.
-- `make test` runs pytest with `.venv-orca` if present, else `.venv`; tests that need Orca, the SDK or PySide6
-  skip when those are missing.
+- `make install` creates `.venv` (uv, Python 3.12) with everything: simulator, controller, Orca, the agent and
+  its window (`uv pip install -e ".[dev,simulator,controller,orca,agent,ui]"`).
+- `make test` runs pytest with `.venv`; tests that need Orca, the SDK or PySide6 skip when those are missing.
 - One test: `python -m pytest tests/controller/test_controller.py::test_arm_fault_latches_until_cleared -q`
   (`pythonpath = ["src"]` is set in `pyproject.toml`).
 - Simulator: `make sim-up` (container + RViz) or `make sim` (headless); `make sim-reset` restores the demo deck

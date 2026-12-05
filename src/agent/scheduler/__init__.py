@@ -5,11 +5,11 @@ plan over the arm and the instruments the controller declares.
   cell.py     the driver layer, built once from the controller's declaration (arm as transporter, one device
               per declared instrument), and the rack-well positions a plan adds; each driver talks through
               core to the workcell controller.
-  runtime.py  Orca embedded in this process: runs a built system's workflow live.
+  embedded.py Orca embedded in this process: builds a plan's system and runs its workflow live (no daemon).
 
 The topology and workflow of a job come from the planning agent's compiler (src/agent/compiler.py).
 
-Only core imports without Orca installed; the rest needs Orca and cheshire-drivers (.venv-orca).
+Only core imports without Orca installed; the rest needs Orca and cheshire-drivers (the orca extra).
 """
 
 from .core import (

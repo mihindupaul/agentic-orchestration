@@ -3,7 +3,7 @@
 The driver layer is built the way the window builds it: once, from the controller's declaration. Orca calls an arm
 driver with requests that carry a teachpoint, and an instrument driver with an operation name. These tests make
 the same calls directly, so they run in a second instead of the ~40 s an Orca build takes.
-Skipped unless Orca is installed (.venv-orca)."""
+Skipped unless Orca is installed (the orca extra)."""
 
 import asyncio
 import copy
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("orca")
+pytest.importorskip("orca.driver_management.device_factory_context")  # Orca 3
 from cheshire_drivers.driver_errors import (  # noqa: E402
     DriverError,
     DriverRefusedError,
@@ -198,16 +198,22 @@ def test_outcomes_become_the_driver_errors_orca_acts_on():
     with_cell(go)
 
 
-def test_the_simulated_drivers_answer_with_the_declared_examples():
-    async def go():
-        sim = DriverLayer(DECLARED).sim_drivers
-        await sim["heater"].initialize()
-        assert (await sim["scanner"].run("scan")) == {"code": "RACK003-A1"}
-        assert (await sim["heater"].run("heat", {"celsius": 50})) == {
-            "target": 40.0,
-            "celsius": 50.0,
-        }
-        with pytest.raises(DriverRejectedError):
-            await sim["balance"].run("heat", {"celsius": 50})
+def test_resources_are_built_on_orcas_simulators_and_run_by_the_layers_drivers():
+    """Orca refuses a driver object handed to a resource in code, so the resources are built with its own
+    simulators; the layer's drivers, which run them live, are bound after the build. An instrument rejects an
+    operation it does not offer before anything is sent."""
+    from cheshire_drivers.sims import BaseSimDriver, SimDriver, SimTransporterDriver
 
-    asyncio.run(go())
+    layer = DriverLayer(DECLARED)
+    instruments, arm = layer.resources()
+    assert isinstance(arm.driver, SimTransporterDriver) and isinstance(
+        arm.driver, BaseSimDriver
+    )
+    assert all(isinstance(i.driver, SimDriver) for i in instruments.values())
+    live = layer.live_drivers()
+    assert (
+        set(live) == {layer.arm_name, *instruments}
+        and live[layer.arm_name] is layer.arm_driver
+    )
+    with pytest.raises(DriverRejectedError):
+        live["balance"].checked("heat", {"celsius": 50})

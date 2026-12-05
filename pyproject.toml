@@ -16,15 +16,16 @@ dev = ["pytest>=7"]
 # (python-stdnum, LGPL) and the Code 128 barcode drawn on a vial's label (python-barcode, MIT)
 simulator = ["python-stdnum>=2", "python-barcode>=0.15"]
 # the controller's MCP endpoint (make ctl serves it on :8710): FastAPI, uvicorn and the official MCP SDK
-# PyLabRobot at the commit Orca's driver layer (cheshire-drivers 1.2.0) pins, so the controller and Orca share one
+# PyLabRobot at the commit Orca's driver layer (cheshire-drivers 2.1.1) pins, so the controller and Orca share one
 controller = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "mcp>=1.9",
     "pylabrobot @ git+https://github.com/Cheshire-Labs/pylabrobot.git@c674fa1e575332436160c4ff6592226611363da6",
 ]
-# Orca and its driver layer are installed from the Cheshire Labs repositories, see docs/orca-integration.md
-orca = []
+# Orca and its driver layer, from the Cheshire Labs repositories (see docs/orca-integration.md); its driver layer pins
+# the same PyLabRobot commit as the controller extra, so everything shares one environment
+orca = ["cheshire-orca @ git+https://github.com/Cheshire-Labs/orca.git@v3.1.1"]
 # the planning agent (src/agent): Pydantic AI (Claude, Gemini or local Ollama models) and Pydantic for the workflow spec
 agent = ["pydantic-ai-slim[anthropic,google,openai,mcp]>=1", "pydantic>=2"]
 # the agent's desktop window (python -m agent.ui)

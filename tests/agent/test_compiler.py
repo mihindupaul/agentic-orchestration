@@ -1,12 +1,12 @@
 """The compiler: WorkflowSpec -> Orca topology and workflow, and a compiled plan running end to end.
 
-Needs Orca (.venv-orca) and the agent extra; skipped otherwise. No API calls."""
+Needs Orca (the orca extra) and the agent extra; skipped otherwise. No API calls."""
 
 import asyncio
 
 import pytest
 
-pytest.importorskip("orca")
+pytest.importorskip("orca.driver_management.device_factory_context")  # Orca 3
 pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 pytest.importorskip("pydantic")
 

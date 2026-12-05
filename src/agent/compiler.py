@@ -24,7 +24,8 @@ Moves into wells that are full now (a chain, a swap) need two things on top:
   - Orca waits with a move into a well until the vial there has been picked. That alone is not enough when
     both vials have steps: a vial waiting in the scanner for its destination blocks the very vial it waits
     for. So a vial whose destination holds a vial that moves out waits, before its first step, until that
-    vial has left its well (its first action emits "<vial>/left").
+    vial has left its well (its first action emits "<vial>-left"; Orca allows only letters, digits, _ and - in
+    event names).
   - a cycle (A1 -> H1, H1 -> A1) would wait forever, so one vial of each cycle first parks in the transit well
     the plan names (`orca.park`), then goes on with its steps. Nobody waits for that vial: it leaves its well
     with only the arm, so the waits never form a loop.
@@ -42,8 +43,7 @@ import time
 from dataclasses import dataclass, field
 
 import orca.orca as orca
-from orca.runtime.store_factory import InMemoryRuntimeStoreFactory
-from orca.sdk.build import SystemBuild, Topology, build_system
+from orca.sdk.build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.spawn import LEAVE_IN_PLACE, MANUAL_PLACE
 from orca.workflow_models.action_context import ActionContext
@@ -81,6 +81,9 @@ class CompiledPlan:
     workflow: WorkflowTemplate
     layer: DriverLayer
     results: dict = field(default_factory=dict)  # vial name -> what its actions found
+    teachpoints: list = field(
+        default_factory=list
+    )  # the arm's: the stations and the rack wells the plan uses
 
     @property
     def config(self) -> ControllerConfig:
@@ -97,15 +100,26 @@ def build_topology(spec: WorkflowSpec, layer: DriverLayer, report: Report) -> To
     uses (the validator's `report` has resolved them): each vial's source and destination well, every well a
     route may send it to, and the transit wells.
     (Orca builds a route between every pair of positions, so fewer positions build much faster.)"""
+    pads, _ = rack_positions(layer, report.racks, _used(spec, report))
+    instruments, arm = layer.resources()
+    return Topology(locations={**pads, **instruments}, transporters=[arm])
+
+
+def teachpoints(spec: WorkflowSpec, layer: DriverLayer, report: Report) -> list:
+    """The arm's teachpoints for a run: the instruments' stations and the rack wells the plan uses."""
+    _, wells = rack_positions(layer, report.racks, _used(spec, report))
+    return layer.station_teachpoints() + wells
+
+
+def _used(spec: WorkflowSpec, report: Report) -> set:
+    """Every (bay, well) the plan uses: sources, destinations, route candidates and transit wells."""
     used = {(t.bay, t.well) for t in spec.transit}
     for p in spec.processes:
         for well, target in report.moves[p.id]:
             used |= {(p.source.bay, well), (p.destination.bay, target)}
     for options in report.candidates.values():
         used |= set(options)
-    pads, wells = rack_positions(layer, report.racks, used)
-    instruments, arm = layer.resources(layer.station_teachpoints() + wells)
-    return Topology(locations={**pads, **instruments}, transporters=[arm])
+    return used
 
 
 # ------------------------------------------------------------------------------------------- workflow
@@ -145,7 +159,7 @@ def compile_workflow(
         ):
             return None  # nobody there to wait for, it is this vial, neither can block the other at an
             # instrument, or the vial there leaves by parking (waiting for it could loop)
-        return f"{vial_name(*target)}/left"
+        return f"{vial_name(*target)}-left"
 
     devices = {}  # operation -> the Orca device of the instrument that offers it
     for op in {s.op for p in spec.processes for s in p.steps}:
@@ -235,8 +249,8 @@ def vial_thread(
                 step_action(
                     step,
                     record,
-                    f"{name}/{i}",
-                    left_event=f"{name}/left" if i == 0 else None,
+                    f"{name}-{i}",
+                    left_event=f"{name}-left" if i == 0 else None,
                 ),
                 variant,
             )
@@ -274,7 +288,7 @@ def vial_thread(
                 if (
                     last_run is not None
                 ):  # wait until the earlier steps have measured the vial
-                    await ctx.wait_for(f"{name}/{last_run}")
+                    await ctx.wait_for(f"{name}-{last_run}")
                 todo, rule = decide(step, record)
                 if rule is not None:
                     record.setdefault("rules", []).append(
@@ -285,7 +299,7 @@ def vial_thread(
             last_run = i
             yield methods[i][None if rule is None else id(rule)]
         if process.routes:  # where the vial goes, from what its steps measured
-            await ctx.wait_for(f"{name}/{last_run}")
+            await ctx.wait_for(f"{name}-{last_run}")
             destination, route = decide_route(process, record)
             bay, to = process.target(rack, well, destination)
             record["to"] = f"bay {bay} {to}"
@@ -391,6 +405,7 @@ def compile_spec(
         compile_workflow(spec, topology, layer, results, report),
         layer,
         results,
+        teachpoints(spec, layer, report),
     )
 
 
@@ -409,7 +424,7 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
     passed to run_workflow."""
     say = on_state or (lambda text: None)
     from .scheduler.core import CellCore
-    from .scheduler.runtime import run_workflow
+    from .scheduler.embedded import run_workflow
 
     say("building")
     await tell_the_deck(plan)
@@ -446,13 +461,18 @@ async def tell_the_deck(plan: CompiledPlan) -> None:
         await core.close()
 
 
-async def build(plan: CompiledPlan) -> SystemBuild:
-    """The runnable Orca system for a compiled plan (this is where Orca computes the arm's routes)."""
-    return await build_system(
+async def build(plan: CompiledPlan):
+    """The runnable Orca system for a compiled plan, embedded in this process (this is where Orca computes the
+    arm's routes)."""
+    from .scheduler.embedded import Embedded
+
+    return await Embedded.build(
         plan.spec.name,
         plan.topology,
-        InMemoryRuntimeStoreFactory(),
-        workflow=plan.workflow,
+        plan.workflow,
+        arm=plan.layer.arm_name,
+        teachpoints=plan.teachpoints,
+        drivers=plan.layer.live_drivers(),
         description=plan.spec.summary,
     )
 

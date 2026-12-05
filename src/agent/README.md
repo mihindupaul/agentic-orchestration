@@ -33,7 +33,7 @@ Built step by step:
 | `settings_dialog.py` | the window's settings behind ⚙ (model, API keys, controller, demo deck) and the controller check for the status pill |
 | `workers.py` | the window's background threads: a planning turn, building Orca's driver layer, running a plan |
 | `rack_dialogs.py` | the window's rack dialogs: one for what stands in the bays (a tab per bay), one to pick wells (which vials, where they go, where they wait) |
-| `scheduler/` | Orca's driver plug-in for the workcell (`cell.py`, `core.py`) and Orca embedded in this process (`runtime.py`); see [`docs/orca-integration.md`](../../docs/orca-integration.md) |
+| `scheduler/` | Orca's driver plug-in for the workcell (`cell.py`, `core.py`) and Orca embedded in this process (`embedded.py`: no daemon, no orca-client); see [`docs/orca-integration.md`](../../docs/orca-integration.md) |
 | `prompts/system_prompt.md` | the system prompt |
 | `examples.py` | loads the example requests in [`examples/agent_requests/`](../../examples/agent_requests/) |
 
@@ -153,11 +153,11 @@ built for this cell's job.
 ## Try it
 
 ```
-make orca-install                     # .venv-orca with Orca, the agent and the window (PySide6)
+make install  # .venv with Orca, the agent and the window (PySide6)
 make sim-up   # or the VM: ros2/vm/deploy.sh
 make ctl      # the controller service (SIM_HOST=192.168.64.4 for the VM)
 
-make agent-ui # the window (or .venv-orca/bin/python -m agent.ui); the model and your API key go under ⚙
+make agent-ui # the window (or .venv/bin/python -m agent.ui); the model and your API key go under ⚙
 ```
 
 **The window** has two steps, one page each, with a step bar on top (**1 Describe › 2 Run**):
