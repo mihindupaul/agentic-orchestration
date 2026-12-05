@@ -145,11 +145,15 @@ class TaggedConn(_Transport):
         super().__init__(host, port, timeout_s, name, trace)
         self.ack_s = ack_s  # an instrument that does not even acknowledge in this time is not there
         self._reader = None
+        self._closing = (
+            False  # set by close(): the reader's end is then not a lost connection
+        )
         self._n = 0
         self._waiting: dict = {}  # id -> [ack future, completion future]
 
     async def open(self) -> None:
         await self._connect()
+        self._closing = False
         self._reader = asyncio.ensure_future(self._read())
 
     async def _read(self) -> None:
@@ -173,7 +177,7 @@ class TaggedConn(_Transport):
         except (ConnectionError, OSError, RuntimeError):
             pass
         finally:
-            if self._open:
+            if self._open and not self._closing:
                 logger.warning("%s: connection lost", self.name)
             self._open = False  # no more replies can come: no longer open
             for futures in self._waiting.values():  # wake whoever still waits
@@ -212,6 +216,7 @@ class TaggedConn(_Transport):
         return self._traced(text, reply)
 
     async def close(self) -> None:
+        self._closing = True
         if self._reader is not None:  # first: the reader holds the socket's read lock
             self._reader.cancel()
             try:

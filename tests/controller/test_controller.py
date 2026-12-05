@@ -141,21 +141,28 @@ def test_a_heater_that_never_reaches_its_target_fails_the_heat_without_a_fault()
 
 
 @pytest.mark.parametrize(
-    "op, args",
+    "op, args, message",
     [
-        ("dance", {}),
-        ("pick", {"where": "9 A1"}),
-        ("pick", {"where": "1 Z9"}),
-        ("pick", {}),
-        ("heat", {"celsius": 60, "colour": "red"}),
-        ("heat", {"celsius": "warm"}),
+        ("dance", {}, "unknown operation"),
+        ("pick", {"where": "9 A1"}, "no bay 9"),
+        ("pick", {"where": "1 Z9"}, "bad well name 'Z9'"),
+        ("pick", {}, "missing where"),
+        ("heat", {"celsius": 60, "colour": "red"}, "unexpected colour"),
+        ("heat", {"celsius": "warm"}, "must be a number"),
+        (
+            "heat",
+            {"celsius": 150},
+            "celsius 150 is above 100 C",
+        ),  # the heater's declared range
     ],
 )
-def test_invalid_requests(op, args):
+def test_invalid_requests(op, args, message):
+    """Checked against the declaration before any device is asked: nothing moves, nothing heats, no fault."""
+
     async def go(sim, ctl):
-        with pytest.raises(InvalidRequest):
+        with pytest.raises(InvalidRequest, match=message):
             await ctl.run(op, **args)
-        assert not ctl.fault
+        assert not ctl.fault and sim.heater.target is None
 
     with_ctl(go)
 
@@ -182,11 +189,9 @@ def test_heater_errors_are_requests_not_faults():
     async def go(sim, ctl):
         with pytest.raises(OperationError):
             await ctl.run("heat", celsius=60)  # nothing docked in the heater
+        assert not ctl.fault
         await ctl.run("pick", where="1 A1")
         await ctl.run("place", where="heater")
-        with pytest.raises(InvalidRequest):
-            await ctl.run("heat", celsius=150)  # outside the heater's range
-        assert not ctl.fault
         assert (await ctl.run("heat", celsius=30))["target"] == 30.0
 
     with_ctl(go)

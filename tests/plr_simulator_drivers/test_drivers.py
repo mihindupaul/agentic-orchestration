@@ -12,6 +12,7 @@ from pylabrobot.io.socket import Socket  # noqa: E402
 
 from plr_simulator_drivers import (  # noqa: E402
     ArmError,
+    ConnectionLost,
     NoReply,
     SimAdmin,
     SimulatorDeviceError,
@@ -71,7 +72,7 @@ def test_the_package_never_imports_the_controller():
     assert out.stdout.strip() == "False", out.stderr
 
 
-def test_each_driver_is_a_plain_class_on_pylabrobot_io():
+def test_each_driver_is_a_plain_class_on_pylabrobot_io(caplog):
     async def go(sim, ports):
         balance = WorkcellBalance("127.0.0.1", ports["balance"])
         arm = WorkcellArm("127.0.0.1", ports["arm_dashboard"], ports["arm_motion"])
@@ -84,8 +85,13 @@ def test_each_driver_is_a_plain_class_on_pylabrobot_io():
         for device in (balance, arm):
             await device.stop()
         assert not balance.line.is_open
+        assert "connection lost" not in caplog.text  # a stop is not a lost connection
         with pytest.raises(SimulatorDeviceError, match="not connected"):
             await balance.read_weight()
+        # the transport errors are Python's own, as PyLabRobot's transports raise them
+        assert issubclass(NoReply, TimeoutError) and issubclass(
+            ConnectionLost, ConnectionError
+        )
 
     with_sim(go)
 
@@ -172,10 +178,6 @@ def test_the_admin_channel_maps_racks():
         await admin.stop()
 
     with_sim(go)
-
-
-def test_no_reply_is_a_timeout_error():
-    assert issubclass(NoReply, TimeoutError)
 
 
 def test_pylabrobot_io_capture_records_what_a_driver_sends(tmp_path):
