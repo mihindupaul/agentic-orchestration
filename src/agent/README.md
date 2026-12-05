@@ -29,6 +29,10 @@ Built step by step:
 | `validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
 | `ui.py` | the window (PySide6) |
+| `plan_view.py` | how the window shows a plan: its structure (Details), the job size and the deck check |
+| `settings_dialog.py` | the window's settings behind ⚙ (model, API keys, controller, demo deck) and the controller check for the status pill |
+| `workers.py` | the window's background threads: a planning turn, building Orca's driver layer, running a plan |
+| `rack_dialogs.py` | the window's rack dialogs: one for what stands in the bays (a tab per bay), one to pick wells (which vials, where they go, where they wait) |
 | `scheduler/` | Orca's driver plug-in for the workcell (`cell.py`, `core.py`) and Orca embedded in this process (`runtime.py`); see [`docs/orca-integration.md`](../../docs/orca-integration.md) |
 | `prompts/system_prompt.md` | the system prompt |
 | `examples.py` | loads the example requests in [`examples/agent_requests/`](../../examples/agent_requests/) |

@@ -20,7 +20,7 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | `src/simulator/` | the device simulator (stdlib plus small free, open-source libraries: the `simulator` extra) | `docs/assumptions.md` |
 | `src/plr_simulator_drivers/` | PyLabRobot-style drivers for the simulator's devices (arm, balance, heater, code reader, admin channel); PyLabRobot and stdlib only, never imports the controller | `docs/plr-drivers.md` |
 | `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices (kind + driver), ports, operations, what driver errors mean), the kinds of device (`kinds.py`), rack types (`labware.py`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
-| `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` | its `README.md` |
+| `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` and the window's parts (`rack_dialogs.py`, `plan_view.py`, `settings_dialog.py`, `workers.py`) | its `README.md` |
 | `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
 | `examples/agent_requests/` | example requests as text files (`# expect: plan` or `no plan`) | its `README.md` |

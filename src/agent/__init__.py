@@ -14,6 +14,10 @@ The model only ever produces data, a WorkflowSpec. Plain code does everything th
   planner.py     the model call (Pydantic AI's agent loop: Claude or Gemini) and the checks on its result
   compiler.py    WorkflowSpec -> Orca topology + workflow (needs Orca); rules are evaluated here, per vial
   ui.py          the window: Describe > Run (.venv-orca/bin/python -m agent.ui, or make agent-ui)
+  rack_dialogs.py  the window's rack dialogs: what stands in the bays, and wells to pick (vials, destinations, transit)
+  plan_view.py   how the window shows a plan: its structure (Details) and the job size and deck check
+  settings_dialog.py  the window's settings (⚙: model, keys, controller, demo deck) and the controller check
+  workers.py     the window's background threads: planning, building Orca's driver layer, running a plan
   prompts/       the system prompt
   scheduler/     Orca's driver plug-in for the workcell, and Orca embedded in this process (needs Orca)
 

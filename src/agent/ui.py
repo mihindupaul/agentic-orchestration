@@ -17,69 +17,55 @@ Two steps, one page each, with a step bar on top:
             and the demo deck; the pill next to it shows whether the controller answers (checked every few
             seconds)
 
-Planning and running each happen in a QThread of their own, so the window stays responsive: the planner waits
-on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt signals.
+Planning and running each happen in a QThread of their own (workers.py), so the window stays responsive: the
+planner waits on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt
+signals. The window's other parts have files of their own: the rack dialogs (rack_dialogs.py), the plan's Details
+and job summary (plan_view.py), and the settings and connection check (settings_dialog.py).
 """
 
 from __future__ import annotations
 
-import asyncio
 import html
-import json
 import re
 import logging
-import os
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtNetwork import QTcpSocket
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QDialog,
-    QDialogButtonBox,
-    QGridLayout,
     QHBoxLayout,
-    QFormLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QTextBrowser,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from .examples import all_examples
+from .plan_view import PlanDetails, job_html
+from .rack_dialogs import RackDeckDialog, RackSetupDialog, short_wells
+from .settings_dialog import ConnectionCheck, SettingsDialog
+from .workers import LayerWorker, PlanWorker, RunWorker
 from .inventory import ControllerInventory, DemoInventory
 from .planner import (
-    KEY_ENV,
-    MODEL,
-    MODELS,
-    OLLAMA_URL,
     PROVIDER_NAMES,
     PlanningError,
-    local_models,
     needs_key,
-    plan_workflow,
     provider_of,
 )
-from .spec import Heat, WorkflowSpec
+from .spec import WorkflowSpec
 from .validator import Report, validate
 
 COLUMNS = ["Vial", "Process", "Status", "Code", "Grams", "°C", "Rules"]
@@ -94,171 +80,7 @@ FIRST_MESSAGE_HINT = (
 )
 
 
-# ------------------------------------------------------------------------------------------- workers
-class PlanWorker(QThread):
-    """Runs the planner (a blocking conversation with the model's API) off the window's thread."""
-
-    tool_call = Signal(str)
-    planned = Signal(object)
-    failed = Signal(str)
-    # The AI asks the person about a bay: the window shows the rack dialog on its own thread and writes the answer
-    # into the dict ("answer"); connected blocking, so the planner waits here until the person has answered.
-    ask_rack = Signal(object)
-
-    def __init__(
-        self,
-        request: str,
-        inventory,
-        history: list | None = None,
-        model: str = MODEL,
-        api_key: str = "",
-        ollama_url: str = "",
-        mcp_url: str | None = None,
-        answers: dict | None = None,
-    ):
-        super().__init__()
-        self.request, self.inventory, self.history = request, inventory, history
-        self.answers = (
-            answers  # what the person said in the dialogs earlier in the conversation
-        )
-        self.model, self.api_key, self.ollama_url = model, api_key, ollama_url
-        self.mcp_url = mcp_url
-
-    def run(self) -> None:
-        def show(name: str, args: dict) -> None:
-            self.tool_call.emit(f"{name}({json.dumps(args)[:90]})")
-
-        def ask(question: dict) -> dict | None:
-            box = dict(question)
-            self.ask_rack.emit(box)  # returns once the window has answered
-            return box.get("answer")
-
-        try:
-            self.planned.emit(
-                plan_workflow(
-                    self.request,
-                    self.inventory,
-                    history=self.history,
-                    model=self.model,
-                    api_key=self.api_key or None,
-                    ollama_url=self.ollama_url or None,
-                    mcp_url=self.mcp_url,
-                    on_tool_call=show,
-                    ask_rack=ask,
-                    answers=self.answers,
-                )
-            )
-        except PlanningError as exc:
-            self.failed.emit(str(exc))
-        except Exception as exc:  # network, credentials, controller not reachable ...
-            provider = self.model.partition(":")[0]
-            check = (
-                "Is Ollama running, with this model pulled, at the Ollama URL under ⚙?"
-                if provider == "ollama"
-                else f"Is the {PROVIDER_NAMES.get(provider, 'model')} API key under ⚙ right?"
-            )
-            self.failed.emit(f"{type(exc).__name__}: {exc}. {check}")
-
-
-class LayerWorker(QThread):
-    """Builds the scheduler's driver layer from the controller's declaration, once a connection is made. Plain
-    initialisation of the declared cell: no plan and no model has a part in it."""
-
-    built = Signal(object, object)  # the DriverLayer, the address it was built for
-    failed = Signal(str)
-
-    def __init__(self, host: str, port: int):
-        super().__init__()
-        self.address = (host, port)
-
-    def run(self) -> None:
-        try:
-            from .scheduler.cell import DriverLayer
-            from .scheduler.core import ControllerConfig
-
-            config = ControllerConfig(
-                ctl_host=self.address[0], ctl_port=self.address[1]
-            )
-            self.built.emit(asyncio.run(DriverLayer.connect(config)), self.address)
-        except Exception as exc:  # Orca missing, a declaration the layer cannot use, the controller gone
-            self.failed.emit(str(exc))
-
-
-class RunWorker(QThread):
-    """Compiles the plan on the cell's driver layer and runs it through Orca, in an asyncio event loop of its own."""
-
-    state = Signal(str)  # building / running / finished
-    ended = Signal(str, str)  # outcome (completed / stopped / failed), detail
-
-    def __init__(self, spec: WorkflowSpec, report: Report, layer):
-        super().__init__()
-        self.spec, self.report, self.layer = spec, report, layer
-        self.plan = self.loop = self.task = self.runtime = self.execution_id = None
-        self.stopping = False
-
-    def run(self) -> None:
-        from .compiler import compile_spec, run
-
-        self.loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.loop)
-        try:
-            self.plan = compile_spec(self.spec, self.layer, self.report)
-            self.task = self.loop.create_task(
-                run(self.plan, on_state=self.state.emit, on_submitted=self._submitted)
-            )
-            self.loop.run_until_complete(self.task)
-            self.ended.emit("completed", "")
-        except asyncio.CancelledError:
-            self.ended.emit("stopped", "stopped before Orca started the run")
-        except Exception as exc:
-            self.ended.emit("stopped" if self.stopping else "failed", str(exc))
-        finally:
-            self.loop.close()
-
-    def _submitted(self, runtime, execution_id: str) -> None:
-        self.runtime, self.execution_id = runtime, execution_id
-
-    def vials_finished(self) -> int:
-        """Vials that reached their destination: Orca reports their threads as completed."""
-        if self.runner_ready():
-            try:
-                return sum(
-                    t.status == "COMPLETED"
-                    for t in self.runtime.threads.list(self.execution_id)
-                )
-            except Exception:
-                pass
-        return 0
-
-    def runner_ready(self) -> bool:
-        return self.runtime is not None and self.execution_id is not None
-
-    def orca_phase(self) -> str:
-        """Orca's own phase for this run (accepting, draining, stopping, completed, failed, aborted)."""
-        if self.runtime is None:
-            return "-"
-        try:
-            status = self.runtime.get_execution_status(self.execution_id)
-        except Exception:
-            return "-"
-        return status.status.value + (" (paused)" if status.paused else "")
-
-    def stop(self) -> None:
-        """Orca's operator stop takes two calls: the first pauses the run and arms the abort, the second
-        (confirmed) aborts it. Before Orca has started the run, the build is cancelled instead."""
-        self.stopping = True
-        if self.runtime is None:
-            if self.loop and self.task:
-                self.loop.call_soon_threadsafe(self.task.cancel)
-            return
-
-        async def stop_run():
-            await self.runtime.stop_execution(self.execution_id)
-            await self.runtime.stop_execution(self.execution_id, confirm=True)
-
-        asyncio.run_coroutine_threadsafe(stop_run(), self.loop)
-
-
+# -------------------------------------------------------------------------------------------- widgets
 class ClickableLabel(QLabel):
     """A label that acts on a click (the gear: a symbol, not a button with a frame), with a hand cursor."""
 
@@ -316,198 +138,6 @@ class StepBar(QWidget):
                 f"QPushButton {{ {style}; border-radius: 12px; padding: 4px 14px; "
                 f"font-size: 13pt }}"
             )
-
-
-class SettingsDialog(QDialog):
-    """The gear's dialog: the AI model, an API key per cloud provider and where a local Ollama answers, where the
-    controller is, and whether to plan against the demo deck instead. Model, keys and the Ollama URL are kept with
-    QSettings (this user, this computer; never in the repository)."""
-
-    KEYS = {"anthropic": "anthropic_api_key", "google": "google_api_key"}
-    PLACEHOLDERS = {"anthropic": "sk-ant-...", "google": "AIza..."}
-
-    def __init__(self, store: QSettings, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.store = store
-        self.model = QComboBox(editable=True)
-        self.model.addItems(MODELS)
-        self.model.setToolTip(
-            "provider:model, e.g. anthropic:claude-sonnet-5-5, google:gemini-3.8-flash or ollama:gemma4:26b; "
-            "the models a local Ollama has are listed too"
-        )
-        self.keys = {
-            provider: QLineEdit(
-                echoMode=QLineEdit.Password, placeholderText=self.PLACEHOLDERS[provider]
-            )
-            for provider in self.KEYS
-        }
-        self.ollama_url = QLineEdit(placeholderText=OLLAMA_URL)
-        self.restore()
-        self.host = QLineEdit(os.environ.get("CONTROLLER_HOST", "127.0.0.1"))
-        self.port = QSpinBox(
-            minimum=1,
-            maximum=65535,
-            value=int(os.environ.get("CONTROLLER_PORT", "8700")),
-        )
-        self.mcp_port = QSpinBox(
-            minimum=1,
-            maximum=65535,
-            value=int(os.environ.get("CONTROLLER_MCP_PORT", "8710")),
-        )
-        self.mcp_port.setToolTip(
-            "where the controller describes the cell to the AI (MCP); make ctl serves it"
-        )
-        self.demo_deck = QCheckBox("Demo deck (plan only, no controller)")
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form = QFormLayout(self)
-        form.addRow("AI model", self.model)
-        for provider, field in self.keys.items():
-            form.addRow(f"{PROVIDER_NAMES[provider]} API key", field)
-        form.addRow("Ollama URL", self.ollama_url)
-        form.addRow("Controller host", self.host)
-        form.addRow("Controller port", self.port)
-        form.addRow("Controller MCP port", self.mcp_port)
-        form.addRow(self.demo_deck)
-        form.addRow(buttons)
-
-    def values(self) -> tuple:
-        return self.host.text().strip(), self.port.value(), self.demo_deck.isChecked()
-
-    def mcp_url(self) -> str:
-        """The controller's MCP endpoint, where the AI learns the cell."""
-        return f"http://{self.host.text().strip()}:{self.mcp_port.value()}/mcp/"
-
-    def set_values(self, host: str, port: int, demo: bool) -> None:
-        self.host.setText(host)
-        self.port.setValue(port)
-        self.demo_deck.setChecked(demo)
-
-    def saved_model(self) -> str:
-        return str(self.store.value("model", "") or MODEL)
-
-    def saved_key(self, provider: str) -> str:
-        return str(self.store.value(self.KEYS[provider], "") or "")
-
-    def saved_ollama_url(self) -> str:
-        return str(self.store.value("ollama_url", "") or OLLAMA_URL)
-
-    def list_local_models(self) -> None:
-        """Add the models the local Ollama has to the picker (asked each time the dialog opens)."""
-        known = {self.model.itemText(i) for i in range(self.model.count())}
-        current = self.model.currentText()
-        self.model.addItems(
-            [m for m in local_models(self.saved_ollama_url()) if m not in known]
-        )
-        self.model.setCurrentText(current)
-
-    def restore(self) -> None:
-        """The fields as saved (on opening, and on Cancel)."""
-        self.model.setCurrentText(self.saved_model())
-        for provider, field in self.keys.items():
-            field.setText(self.saved_key(provider))
-        url = self.saved_ollama_url()
-        self.ollama_url.setText("" if url == OLLAMA_URL else url)  # empty: the default
-
-    def save(self) -> None:
-        """Keep the model and the keys; an empty key field forgets that key."""
-        self.store.setValue("model", self.model.currentText().strip() or MODEL)
-        for provider, field in self.keys.items():
-            key = field.text().strip()
-            if key:
-                self.store.setValue(self.KEYS[provider], key)
-            else:
-                self.store.remove(self.KEYS[provider])
-        url = self.ollama_url.text().strip()
-        if url:
-            self.store.setValue("ollama_url", url)
-        else:
-            self.store.remove("ollama_url")
-        self.store.sync()
-
-    def model_name(self) -> str:
-        return self.saved_model()
-
-    def key(self, provider: str) -> str:
-        """The saved key, else the provider's environment variable (a key exported in the shell still works).
-        Empty for a provider that needs none (Ollama)."""
-        if provider not in self.KEYS:
-            return ""
-        return self.saved_key(provider) or next(
-            (os.environ[name] for name in KEY_ENV[provider] if os.environ.get(name)), ""
-        )
-
-
-class ConnectionCheck(QObject):
-    """Asks the controller for its status without blocking the window: a Qt socket, signals, a time limit.
-    Reports "connected", "fault" (it answers, with a fault latched) or "offline", and a detail for the tooltip."""
-
-    result = Signal(str, str)
-    TIMEOUT_MS = 1500
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.socket = None
-        self.timer = QTimer(
-            self, singleShot=True, interval=self.TIMEOUT_MS, timeout=self._timed_out
-        )
-
-    def check(self, host: str, port: int) -> None:
-        address = f"{host}:{port}"
-        if self.socket is not None:
-            if address == self.address:
-                return  # the last check is still waiting for its answer
-            self._drop()  # the address changed: its answer no longer matters
-        self.address = address
-        self.socket, self.buffer = QTcpSocket(self), b""
-        self.socket.connected.connect(
-            lambda: self.socket.write(b'{"id": 1, "cmd": "status"}\n')
-        )
-        self.socket.readyRead.connect(self._read)
-        self.socket.errorOccurred.connect(
-            lambda _: self._done("offline", f"no controller at {self.address}")
-        )
-        self.timer.start()
-        self.socket.connectToHost(host, port)
-
-    def _read(self) -> None:
-        self.buffer += bytes(self.socket.readAll())
-        if b"\n" not in self.buffer:
-            return
-        try:
-            reply = json.loads(self.buffer.split(b"\n", 1)[0])
-            fault = reply["status"]["fault"]
-        except (ValueError, KeyError, TypeError):
-            self._done(
-                "offline", f"{self.address} answered, but not like the controller"
-            )
-            return
-        if fault:
-            self._done(
-                "fault",
-                f"controller at {self.address}: fault: {fault} (make sim-reset clears it)",
-            )
-        else:
-            self._done("connected", f"controller at {self.address}")
-
-    def _timed_out(self) -> None:
-        self._done("offline", f"no answer from {self.address}")
-
-    def _done(self, state: str, detail: str) -> None:
-        if self.socket is None:
-            return  # already reported (an error after the answer, say)
-        self._drop()
-        self.result.emit(state, detail)
-
-    def _drop(self) -> None:
-        self.timer.stop()
-        socket, self.socket = self.socket, None
-        for signal in (socket.connected, socket.readyRead, socket.errorOccurred):
-            signal.disconnect()  # an aborted socket must not report back
-        socket.abort()
-        socket.deleteLater()
 
 
 class Feed(QObject, logging.Handler):
@@ -987,7 +617,7 @@ class Window(QMainWindow):
         box["answer"] = answer = dialog.answer()
         if choosing:  # a choice, not what the rack holds
             wells, role = answer["wells"], box.get("role") or "source"
-            shown = f": {_short_wells(wells)}" if wells else ""
+            shown = f": {short_wells(wells)}" if wells else ""
             said = {
                 "source": f"work on {len(wells)} vial(s) of bay {box['bay']}{shown}",
                 "destination": f"put the vials into bay {box['bay']}{shown}",
@@ -996,7 +626,7 @@ class Window(QMainWindow):
         else:
             said = "; ".join(
                 f"bay {bay} holds a {a['rack_type']} rack with {len(a['wells'])} vial(s)"
-                + (f" ({_short_wells(a['wells'])})" if a["wells"] else "")
+                + (f" ({short_wells(a['wells'])})" if a["wells"] else "")
                 for bay, a in answer.items()
             )
         self.activity.append(("you", said))
@@ -1105,7 +735,7 @@ class Window(QMainWindow):
                 links = (
                     f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
                 )
-                job = f'<p style="font-size: small">{_job_html(result.spec, result.report)}</p>'
+                job = f'<p style="font-size: small">{job_html(result.spec, result.report)}</p>'
                 blocks.append(
                     _bubble(_markdown_html(text) + job + links, confirmed, right=False)
                 )
@@ -1308,520 +938,6 @@ class Window(QMainWindow):
 
 # A well button: light and quiet when empty, a strong green with bold white text when it holds a vial, the same in
 # light and dark mode so a filled well is never mistaken for an empty one.
-WELL_STYLE = """
-QPushButton { background: #eceff1; color: #455a64; border: none; border-right: 1px solid #b0bec5;
-              border-bottom: 1px solid #b0bec5; margin: 0; padding: 0; }
-QPushButton:hover { background: #c8e6c9; }
-QPushButton:checked { background: #2e7d32; color: white; font-weight: bold; border-right: 1px solid #1b5e20;
-                      border-bottom: 1px solid #1b5e20; }
-QPushButton:disabled { background: #fafafa; color: #cfd8dc; }
-QPushButton[edge_top="true"] { border-top: 1px solid #b0bec5; }
-QPushButton[edge_left="true"] { border-left: 1px solid #b0bec5; }
-"""
-# The AI's question at the top of the rack dialog: a blue banner with dark text, the same in light and dark mode.
-QUESTION_STYLE = """
-QLabel { background: #e3f2fd; color: #0d47a1; border: 2px solid #1e88e5; border-radius: 6px; padding: 10px; }
-"""
-# A row or column header: plain text that tints green under the pointer, to show it can be clicked.
-HEADER_STYLE = """
-QPushButton { border: none; font-weight: bold; margin: 0; padding: 0; }
-QPushButton:hover { background: #c8e6c9; color: #1b5e20; }
-"""
-
-
-def _banner(lead: str, asked: str) -> QLabel:
-    """The AI's question at the top of a rack dialog, first and prominent: the dialog opens in the middle of a
-    conversation, so the person sees at once what is being asked."""
-    label = QLabel(
-        f"<div style='font-size:11pt'>{lead}</div>"
-        f"<div style='font-size:14pt; font-weight:bold'>{html.escape(asked)}</div>"
-    )
-    label.setWordWrap(True)
-    label.setStyleSheet(QUESTION_STYLE)
-    label.setMinimumWidth(420)
-    return label
-
-
-def _sorted_types(types: dict) -> dict:
-    """name -> the rack type as the cell publishes it, the most wells first (96, 54, ... 6)."""
-    return dict(sorted(types.items(), key=lambda kv: -kv[1]["rows"] * kv[1]["cols"]))
-
-
-class RackPanel(QWidget):
-    """One bay's rack as a grid of wells to click, for one of two questions (`purpose`), which mean different things:
-
-      setup   what stands in the bay (`ask_rack_setup`): the person picks the rack type and the wells holding a
-              vial. The answer is the rack's contents: the deck a plan relies on (the cell cannot see it).
-      select  which of the bay's vials to work on (`ask_vial_selection`): the rack type is fixed and only wells
-              holding a vial can be picked. The answer is a choice, not the rack's contents.
-
-    A drop-down shows the rack type (none chosen unless the conversation named it); the grid shows its wells, A1 at
-    the top left, one button per well, green when picked. A row letter or column number picks or clears that row or
-    column; Select all, Select none and Invert act on many at once (in select mode, only on wells holding a vial).
-    `changed` fires on every change."""
-
-    changed = Signal()
-
-    def __init__(
-        self,
-        types: dict,
-        purpose: str = "setup",
-        rack_type=None,
-        wells=None,
-        available=None,
-        role: str = "source",
-        taken=(),
-        count: int | None = None,
-        paired_with=None,
-    ):
-        super().__init__()
-        self.purpose = purpose
-        choosing = purpose == "select"
-        # destination or transit wells: exactly `count` of them, in the order clicked (a destination pairs with its
-        # vial in order); `taken` wells (holding a vial, or used by the plan) cannot be picked
-        self.role = role if choosing else "setup"
-        self.placing = self.role in ("destination", "transit")
-        self.taken = {w.upper() for w in taken or ()}
-        self.need = (
-            count if choosing else None
-        )  # a number the request stated, or the wells to place
-        self.paired_with = list(paired_with or [])
-        self.order: list = []  # picked wells, in the order clicked
-        # select: only these wells (the ones holding a vial) can be picked; setup: any well
-        self.available = (
-            {w.upper() for w in available}
-            if choosing and available is not None
-            else None
-        )
-        self.types = _sorted_types(types)
-        self.buttons: dict = {}  # well name -> its button, for the rack type shown
-        self.headers: dict = {}
-        self.kind = QComboBox()
-        for name, t in self.types.items():
-            vial = t["vial"]
-            self.kind.addItem(
-                f"{name}: {t['rows']} x {t['cols']}, {vial['name']} ({vial['diameter']:g} mm)",
-                name,
-            )
-        if rack_type in self.types:  # named in the conversation: open with it chosen
-            self.kind.setCurrentIndex(list(self.types).index(rack_type))
-        else:  # nobody named it: nothing is chosen for the person
-            self.kind.insertItem(0, "— choose the rack type —", None)
-            self.kind.setCurrentIndex(0)
-        # choosing vials in a bay already described: its rack is what was said; otherwise the person says it here
-        self.kind.setEnabled(
-            not (choosing and rack_type in self.types and available is not None)
-        )
-        self.grid_box = QWidget()
-        self.grid = QGridLayout(self.grid_box)
-        self.grid.setSpacing(0)  # wells side by side, like the rack
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSizeConstraint(
-            QGridLayout.SetFixedSize
-        )  # the grid keeps its size, not the dialog's
-        self.count = QLabel()
-        self.pairs = (
-            QLabel()
-        )  # destination: which vial goes to which picked well, as the person picks
-        self.pairs.setWordWrap(True)
-        self.pairs.setVisible(self.placing)
-        tools = QHBoxLayout()
-        for text, action in (
-            ("Select all", self.select_all),
-            ("Select none", self.select_none),
-            ("Invert", self.invert),
-        ):
-            button = QPushButton(text)
-            button.clicked.connect(action)
-            tools.addWidget(button)
-        tools.addStretch(1)
-        tools.addWidget(self.count)
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        form.addRow("Rack type", self.kind)
-        layout.addLayout(form)
-        layout.addWidget(
-            QLabel(
-                (
-                    f"Pick {count} well(s) in the order the vials go there: the first for the first vial, and so on."
-                    if self.role == "destination"
-                    else f"Pick {count} free well(s) where vials can wait (grey wells hold a vial or are used by "
-                    "the plan)."
-                    if self.role == "transit"
-                    else "Vials to work on (grey wells are empty): click a vial to pick it, a row letter or column "
-                    "number for the whole line."
-                    if self.available is not None
-                    else "Vials to work on: click a well to pick it, a row letter or column number for the whole line."
-                )
-                if choosing
-                else "Wells holding a vial: click a well to change it, a row letter or column number for the whole"
-                " line."
-            )
-        )
-        layout.addWidget(self.grid_box, alignment=Qt.AlignHCenter)
-        layout.addLayout(tools)
-        layout.addWidget(self.pairs)
-        self.kind.currentIndexChanged.connect(lambda _: self._build_grid())
-        self.order = [w.upper() for w in wells or []]
-        self._build_grid(set(self.order))
-
-    def rack_type(self) -> str:
-        return self.kind.currentData()
-
-    def _build_grid(self, selected: set | None = None) -> None:
-        """Lay out the chosen rack type's wells; wells still on the grid keep their state."""
-        if selected is None:
-            selected = set(self.selected())
-        while self.grid.count():
-            item = self.grid.takeAt(0)
-            if item.widget():
-                item.widget().setParent(
-                    None
-                )  # off the dialog now, not only when the deletion runs
-                item.widget().deleteLater()
-        self.buttons = {}
-        self.headers = {}
-        if self.rack_type() is None:  # no rack type yet: no grid, and nothing to answer
-            self._update_count()
-            return
-        placeholder = self.kind.findData(None)
-        if placeholder >= 0:  # a rack type is chosen: the placeholder has done its job
-            self.kind.blockSignals(True)
-            self.kind.removeItem(placeholder)
-            self.kind.blockSignals(False)
-        t = self.types[self.rack_type()]
-        letters = "ABCDEFGHIJKLMNOP"[: t["rows"]]
-        size = max(26, min(48, 360 // max(t["cols"], 1)))  # fewer wells, bigger buttons
-        # Row letters and column numbers are buttons too: a click fills that row or column, or empties it when it
-        # is full already.
-        for col in range(t["cols"]):
-            head = self._header(str(col + 1), [f"{r}{col + 1}" for r in letters], size)
-            self.grid.addWidget(head, 0, col + 1)
-        for row, letter in enumerate(letters):
-            head = self._header(
-                letter, [f"{letter}{c + 1}" for c in range(t["cols"])], size
-            )
-            self.grid.addWidget(head, row + 1, 0)
-            for col in range(t["cols"]):
-                name = f"{letter}{col + 1}"
-                button = QPushButton(name, checkable=True)
-                button.setFixedSize(size, size)
-                button.setProperty("edge_top", row == 0)  # the matrix's outer lines
-                button.setProperty("edge_left", col == 0)
-                button.setStyleSheet(WELL_STYLE)
-                pickable = (
-                    self.available is None or name in self.available
-                ) and name not in self.taken
-                button.setEnabled(pickable)
-                button.setChecked(pickable and name in selected)
-                button.toggled.connect(lambda on, name=name: self._toggled(name, on))
-                self.grid.addWidget(button, row + 1, col + 1)
-                self.buttons[name] = button
-        self._update_count()
-
-    def _header(self, text: str, wells: list, size: int) -> QPushButton:
-        """A row or column header that toggles its wells as one."""
-        head = QPushButton(text)
-        head.setFixedSize(size, size)
-        head.setFlat(True)
-        head.setCursor(Qt.PointingHandCursor)
-        head.setStyleSheet(HEADER_STYLE)
-        head.setToolTip(
-            f"select or clear {'row' if text.isalpha() else 'column'} {text}"
-        )
-        head.clicked.connect(lambda _=False: self.toggle_line(wells))
-        self.headers[text] = head
-        return head
-
-    def toggle_line(self, wells: list) -> None:
-        """Pick every well of a row or column that can be picked, or clear them if all are picked already."""
-        line = [self.buttons[w] for w in wells if self.buttons[w].isEnabled()]
-        full = all(b.isChecked() for b in line)
-        for b in line:
-            b.setChecked(not full)
-
-    def _toggled(self, name: str, on: bool) -> None:
-        if on and name not in self.order:
-            self.order.append(name)
-        elif not on and name in self.order:
-            self.order.remove(name)
-        self._update_count()
-
-    def selected(self) -> list:
-        """The picked wells: destination and transit wells in the order clicked, others column by column (A1, B1,
-        ..., A2, ...)."""
-        names = [n for n, b in self.buttons.items() if b.isChecked()]
-        if self.placing:
-            return [w for w in self.order if w in names]
-        return sorted(names, key=lambda w: (int(w[1:]), w[0]))
-
-    def complete(self) -> bool:
-        """A rack type, and for destination or transit wells exactly as many as asked for."""
-        return self.rack_type() is not None and (
-            self.need is None or len(self.selected()) == self.need
-        )
-
-    def _set(self, state) -> None:
-        for button in self.buttons.values():
-            if (
-                button.isEnabled()
-            ):  # an empty well cannot be picked as a vial to work on
-                button.setChecked(state(button.isChecked()))
-
-    def select_all(self) -> None:
-        self._set(lambda _: True)
-
-    def select_none(self) -> None:
-        self._set(lambda _: False)
-
-    def invert(self) -> None:
-        self._set(lambda on: not on)
-
-    def _update_count(self) -> None:
-        self.changed.emit()
-        if self.placing and self.paired_with:
-            picked = self.selected()
-            self.pairs.setText(
-                "  ".join(
-                    f"{vial} → {picked[i] if i < len(picked) else '?'}"
-                    for i, vial in enumerate(self.paired_with)
-                )
-            )
-        if self.rack_type() is None:
-            self.count.setText("choose the rack type first")
-        elif self.need is not None:
-            self.count.setText(f"{len(self.selected())} of {self.need} wells picked")
-        elif self.available is None:
-            what = "picked" if self.purpose == "select" else "wells"
-            self.count.setText(f"{len(self.selected())} of {len(self.buttons)} {what}")
-        else:
-            self.count.setText(f"{len(self.selected())} of {len(self.available)} vials")
-
-    def answer(self) -> dict:
-        return {"rack_type": self.rack_type(), "wells": self.selected()}
-
-
-class RackSetupDialog(QDialog):
-    """One bay's rack panel (`RackPanel`) under the AI's question, with OK and Cancel: the window asks it to choose
-    which of a bay's vials to work on (`ask_vial_selection`). The panel's controls are reachable on the dialog."""
-
-    def __init__(self, question: dict, parent=None):
-        super().__init__(parent)
-        bay = question["bay"]
-        choosing = question.get("purpose", "setup") == "select"
-        role = question.get("role") or "source"
-        title, lead = {
-            "source": (
-                "choose vials",
-                f"Choose the vials to work on in <b>bay {bay}</b>:",
-            ),
-            "destination": (
-                "where the vials go",
-                f"Choose where the vials go in <b>bay {bay}</b>:",
-            ),
-            "transit": (
-                "where vials wait",
-                f"Choose free wells in <b>bay {bay}</b> where vials can wait:",
-            ),
-        }[role]
-        self.setWindowTitle(f"Bay {bay}: " + (title if choosing else "rack and vials"))
-        self.panel = RackPanel(
-            question["rack_types"],
-            question.get("purpose", "setup"),
-            question.get("rack_type"),
-            question.get("wells"),
-            question.get("available"),
-            role=role,
-            taken=question.get("taken") or (),
-            count=question.get("count"),
-            paired_with=question.get("paired_with"),
-        )
-        done = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            accepted=self.accept,
-            rejected=self.reject,
-        )
-        self.ok = done.button(QDialogButtonBox.Ok)
-        asked = question.get("question") or (
-            f"Which vials of bay {bay}?"
-            if choosing
-            else f"Which rack stands in bay {bay}?"
-        )
-        if not choosing:
-            lead = f"Say what stands in <b>bay {bay}</b>:"
-        self.ask = _banner(lead, asked)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.ask)
-        layout.addWidget(self.panel)
-        layout.addWidget(done)
-        self.panel.changed.connect(self._ready)
-        self._ready()
-
-    def __getattr__(self, name):  # the panel's controls, as if they were the dialog's
-        panel = self.__dict__.get("panel")
-        if panel is None:
-            raise AttributeError(name)
-        return getattr(panel, name)
-
-    def _ready(self) -> None:
-        self.ok.setEnabled(self.panel.complete())
-
-    def answer(self) -> dict:
-        return self.panel.answer()
-
-
-class RackDeckDialog(QDialog):
-    """What stands in several bays, asked once (`ask_rack_setup`): the AI's question on top, one tab per bay, each a
-    rack panel (`RackPanel`: rack type and the wells holding a vial). A tab shows a tick once its bay has a rack
-    type; OK is enabled when every bay has one, so the person answers them all at once."""
-
-    def __init__(self, question: dict, parent=None):
-        super().__init__(parent)
-        bays = question["bays"]
-        names = ", ".join(str(b["bay"]) for b in bays)
-        self.setWindowTitle(
-            f"Bay{'s' if len(bays) > 1 else ''} {names}: racks and vials"
-        )
-        self.tabs = QTabWidget()
-        self.panels: dict = {}  # bay -> its panel
-        for b in bays:
-            panel = RackPanel(
-                question["rack_types"], "setup", b.get("rack_type"), b.get("wells")
-            )
-            panel.changed.connect(self._ready)
-            self.panels[b["bay"]] = panel
-            self.tabs.addTab(panel, f"Bay {b['bay']}")
-        done = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            accepted=self.accept,
-            rejected=self.reject,
-        )
-        self.ok = done.button(QDialogButtonBox.Ok)
-        lead = f"Say what stands in <b>bay{'s' if len(bays) > 1 else ''} {names}</b>:"
-        self.ask = _banner(
-            lead, question.get("question") or f"Which racks stand in bays {names}?"
-        )
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.ask)
-        layout.addWidget(self.tabs)
-        layout.addWidget(done)
-        self._ready()
-
-    def _ready(self) -> None:
-        """Tick each bay with a rack type; OK only when every bay has one."""
-        for i, (bay, panel) in enumerate(self.panels.items()):
-            done = panel.rack_type() is not None
-            self.tabs.setTabText(i, f"Bay {bay}" + (" ✓" if done else ""))
-        self.ok.setEnabled(all(p.rack_type() is not None for p in self.panels.values()))
-
-    def answer(self) -> dict:
-        """{bay: {"rack_type", "wells"}} for every bay."""
-        return {bay: panel.answer() for bay, panel in self.panels.items()}
-
-
-def _short_wells(wells: list) -> str:
-    return ", ".join(wells[:8]) + (" ..." if len(wells) > 8 else "")
-
-
-class PlanDetails(QDialog):
-    """A plan's structure, for whoever wants to see it: processes, steps, rules, routes and transit wells."""
-
-    def __init__(self, spec: WorkflowSpec, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(f"Details: {spec.name}")
-        self.resize(560, 420)
-        self.tree = QTreeWidget(headerHidden=True)
-        self.tree.addTopLevelItem(_spec_tree(spec))
-        self.tree.expandAll()
-        buttons = QDialogButtonBox(QDialogButtonBox.Close, rejected=self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.tree)
-        layout.addWidget(buttons)
-
-
-def _spec_tree(spec: WorkflowSpec) -> QTreeWidgetItem:
-    root = QTreeWidgetItem([f"{spec.name}: {spec.summary}"])
-    if (
-        spec.racks
-    ):  # what the person said stands on the deck: the deck the plan relies on
-        stated = QTreeWidgetItem(["racks, as stated"])
-        for r in spec.racks:
-            vials = (
-                ""
-                if r.wells is None
-                else f", {len(r.wells)} vial(s)"
-                + (f" ({_short_wells(r.wells)})" if r.wells else "")
-            )
-            stated.addChild(QTreeWidgetItem([f"bay {r.bay}: {r.rack_type}{vials}"]))
-        root.addChild(stated)
-    for p in spec.processes:
-        where = "routes below, otherwise " if p.routes else ""
-        item = QTreeWidgetItem(
-            [
-                f"{p.id}: bay {p.source.bay} {p.source.describe()} -> {where}{p.destination.describe()}"
-            ]
-        )
-        for step in p.steps:
-            values = ", ".join(
-                f"{k} {v}" for k, v in step.model_dump(exclude={"op", "rules"}).items()
-            )
-            s = QTreeWidgetItem([f"{step.op}" + (f" ({values})" if values else "")])
-            for rule in step.rules:
-                then = (
-                    rule.then
-                    if rule.then == "skip"
-                    else rule.then.model_dump(exclude_none=True)
-                )
-                s.addChild(QTreeWidgetItem([f"if {rule.when.describe()}: {then}"]))
-            item.addChild(s)
-        for route in p.routes:
-            item.addChild(
-                QTreeWidgetItem(
-                    [f"route: if {route.when.describe()}: {route.then.describe()}"]
-                )
-            )
-        root.addChild(item)
-    if spec.transit:
-        root.addChild(
-            QTreeWidgetItem(
-                [
-                    "transit wells (one vial of each swap waits there): "
-                    + ", ".join(t.describe() for t in spec.transit)
-                ]
-            )
-        )
-    return root
-
-
-def _job_html(spec: WorkflowSpec, report: Report) -> str:
-    """The size of the job and the deck check, for the confirmed plan's reply."""
-    lines, moves, heater = [], 0, [0, 0]
-    for p in spec.processes:
-        n = len(report.vials.get(p.id, []))
-        heats = [s for s in p.steps if isinstance(s, Heat)]
-        optional = sum(1 for s in heats if any(r.then == "skip" for r in s.rules))
-        moves += n * (len(p.steps) + 1)
-        heater[0] += n * (len(heats) - optional)
-        heater[1] += n * len(heats)
-        lines.append(
-            f"{html.escape(p.id)}: {n} vials, "
-            + (f"{len(p.steps)} step(s)" if p.steps else "rack-to-rack move")
-        )
-    moves += len(report.routes)  # a vial going via a transit well moves once more
-    size = f"Job size: {sum(len(v) for v in report.vials.values())} vials, up to {moves} arm moves"
-    if heater[1]:
-        size += (
-            f", {heater[0]}"
-            + (f" to {heater[1]}" if heater[1] != heater[0] else "")
-            + " heater visits"
-        )
-    checks = (
-        "<br>".join(f"⚠ {html.escape(w)}" for w in report.warnings)
-        or "Deck check: no problems found."
-    )
-    return "<br>".join(lines) + f"<br><b>{size}</b><br>{checks}"
-
-
 def _mix(a: QColor, b: QColor, share: float) -> QColor:
     return QColor(
         *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))

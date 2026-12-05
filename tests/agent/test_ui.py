@@ -43,7 +43,7 @@ def window(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def no_api(monkeypatch):
     """Picking an example sends it: every test gets a planner that never calls the API (a test may put its own)."""
-    from agent import ui
+    from agent import settings_dialog, ui
 
     class Silent(ui.PlanWorker):
         def run(self):
@@ -51,7 +51,7 @@ def no_api(monkeypatch):
 
     monkeypatch.setattr(ui, "PlanWorker", Silent)
     monkeypatch.setattr(
-        ui, "local_models", lambda url=None: []
+        settings_dialog, "local_models", lambda url=None: []
     )  # never the local Ollama of whoever runs the tests
 
 
@@ -127,7 +127,7 @@ def test_a_confirmed_plan_shows_its_size_and_deck_check_and_its_structure_in_det
 ):
     from PySide6.QtCore import QUrl
 
-    from agent.ui import PlanDetails
+    from agent.plan_view import PlanDetails
 
     w, _ = window
     spec = WorkflowSpec.model_validate(
@@ -537,10 +537,10 @@ def test_routes_show_in_the_plan_and_the_route_fills_in_when_decided(window):
         }
     )
     report = validate(described(spec), DemoInventory())
-    from agent.ui import _spec_tree
+    from agent.plan_view import spec_tree
 
     w._fill_table(spec, report)
-    root = _spec_tree(spec)  # kept: Qt deletes an unreferenced item
+    root = spec_tree(spec)  # kept: Qt deletes an unreferenced item
     process = root.child(0)
     assert (
         process.text(0)
@@ -874,7 +874,7 @@ def test_without_the_models_key_sending_says_which_key_and_calls_nothing(
 
 
 def test_the_planner_gets_the_model_and_its_key_and_reports_tool_calls(monkeypatch):
-    from agent import ui
+    from agent import workers
 
     seen, calls = {}, []
 
@@ -895,7 +895,7 @@ def test_the_planner_gets_the_model_and_its_key_and_reports_tool_calls(monkeypat
         on_tool_call("rack_inventory", {"bay": 3})
         return SimpleNamespace()
 
-    monkeypatch.setattr(ui, "plan_workflow", fake_plan)
+    monkeypatch.setattr(workers, "plan_workflow", fake_plan)
     worker = RealPlanWorker(
         "anything",
         DemoInventory(),
@@ -918,7 +918,7 @@ def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
 ):
     from PySide6.QtWidgets import QDialog
 
-    from agent import ui
+    from agent import settings_dialog
     from agent.planner import OLLAMA_URL
 
     _, app = window
@@ -926,7 +926,9 @@ def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
         monkeypatch.delenv(name, raising=False)
     asked = []
     monkeypatch.setattr(
-        ui, "local_models", lambda url=None: asked.append(url) or ["ollama:gemma4:26b"]
+        settings_dialog,
+        "local_models",
+        lambda url=None: asked.append(url) or ["ollama:gemma4:26b"],
     )
     store = _store(tmp_path / "agent.ini")
     w = Window(store)
@@ -1025,7 +1027,7 @@ def _deck_question(*bays, question="Which racks stand in bays 4 and 6?"):
 
 
 def test_the_rack_dialog_offers_every_rack_type_and_a_grid_of_wells(window):
-    from agent.ui import RackSetupDialog
+    from agent.rack_dialogs import RackSetupDialog
 
     w, app = window
     d = RackSetupDialog(_rack_question(), w)
@@ -1066,7 +1068,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QDialog
 
-    from agent import ui
+    from agent import workers
     from agent.planner import PlanningError
 
     w, app = window
@@ -1080,7 +1082,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
         dialog.panels[4].buttons["C1"].click()
         return QDialog.Accepted
 
-    monkeypatch.setattr(ui, "plan_workflow", planner)
+    monkeypatch.setattr(workers, "plan_workflow", planner)
     monkeypatch.setattr(w, "show_centered", person)
     worker = RealPlanWorker("which rack?", DemoInventory(), model="anthropic:test")
     worker.ask_rack.connect(w.answer_rack, Qt.BlockingQueuedConnection)
@@ -1106,7 +1108,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
 
 
 def test_a_row_or_column_header_fills_or_empties_its_line(window):
-    from agent.ui import WELL_STYLE, RackSetupDialog
+    from agent.rack_dialogs import WELL_STYLE, RackSetupDialog
 
     w, app = window
     d = RackSetupDialog(_rack_question(wells=["A1"]), w)  # 4 x 6
@@ -1156,7 +1158,7 @@ def test_the_ais_question_heads_the_rack_dialog_and_switching_types_leaves_no_ol
 ):
     from PySide6.QtWidgets import QPushButton
 
-    from agent.ui import QUESTION_STYLE, RackSetupDialog
+    from agent.rack_dialogs import QUESTION_STYLE, RackSetupDialog
 
     w, app = window
     d = RackSetupDialog(_rack_question(question="How many <vials> are in bay 4?"), w)
@@ -1180,7 +1182,7 @@ def test_choosing_vials_picks_only_wells_that_hold_a_vial_and_is_told_apart_from
     shortcuts and headers act on vials only, and the conversation says it is a choice, not the rack's contents."""
     from PySide6.QtWidgets import QDialog
 
-    from agent.ui import RackSetupDialog
+    from agent.rack_dialogs import RackSetupDialog
 
     w, app = window
     vials = ["A1", "B1", "C1", "D1", "A2", "B2"]
@@ -1230,7 +1232,7 @@ def test_a_dialog_wider_than_the_window_stays_on_the_screen(window):
 def test_a_rack_type_nobody_named_opens_undefined_and_must_be_chosen(window):
     """No rack type named in the conversation: the dialog opens with none chosen, no grid, and OK disabled; choosing
     one draws its grid, enables OK and drops the placeholder. A named one opens chosen."""
-    from agent.ui import RackSetupDialog
+    from agent.rack_dialogs import RackSetupDialog
 
     w, app = window
     d = RackSetupDialog(_rack_question(rack_type=None, wells=None), w)
@@ -1253,7 +1255,7 @@ def test_one_dialog_asks_about_every_bay_at_once(window, monkeypatch):
     waits for every bay; the answer and the conversation cover them all."""
     from PySide6.QtWidgets import QDialog
 
-    from agent.ui import RackDeckDialog
+    from agent.rack_dialogs import RackDeckDialog
 
     w, app = window
     q = _deck_question((4, "sbs24", ["A1"]), (6, None, None), (8, None, None))
@@ -1302,7 +1304,7 @@ def test_destination_and_transit_wells_are_picked_in_order_and_counted(
     Transit: wells holding a vial or used by the plan are grey."""
     from PySide6.QtWidgets import QDialog
 
-    from agent.ui import RackSetupDialog
+    from agent.rack_dialogs import RackSetupDialog
 
     w, app = window
     q = _rack_question(
@@ -1349,7 +1351,7 @@ def test_destination_and_transit_wells_are_picked_in_order_and_counted(
 
 def test_a_stated_number_of_vials_is_what_the_person_picks(window):
     """The request said 3 vials: the vial dialog takes exactly 3."""
-    from agent.ui import RackSetupDialog
+    from agent.rack_dialogs import RackSetupDialog
 
     w, app = window
     d = RackSetupDialog(_rack_question(purpose="select", wells=None, count=3), w)
