@@ -10,6 +10,6 @@ The request itself, as a person would type it. It can span several lines.
 ```
 
 In the window (`make agent-ui`), **pick from this list** under the message box sends an example to the AI
-at once, as a new conversation (a real API call). With **Demo deck** ticked under ⚙ the AI plans against the demo
-deck: full racks in bays 3 and 2 (red caps), an empty one in bay 8, nothing else. Without it the deck comes from
+at once, as a new conversation (a real API call). With **Demo deck** ticked under ⚙ the AI plans without the controller
+(what stands where comes from the person either way). Without it the deck comes from
 the running controller, so an example can expect something the live deck does not have.

@@ -17,7 +17,7 @@ def main() -> None:
     ap.add_argument(
         "--demo-racks",
         action="store_true",
-        help="full racks in bays 3 and 2 (red caps), empty rack in bay 8",
+        help="racks of every format: 50 mL tubes in bay 1, full 96-position racks in bays 2 (red caps) and 3, 24-, 54-, 12- and 48-position racks in bays 4-7, an empty 96-position rack in bay 8",
     )
     args = ap.parse_args()
 

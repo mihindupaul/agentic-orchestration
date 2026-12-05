@@ -38,7 +38,7 @@ make agent-ui                              # model and API key under ⚙, then p
 ```
 The window keeps the model and keys on your computer (Qt's settings, outside the repository); a key exported
 as `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` works too.
-Between demo runs, `make sim-reset` puts the demo deck back (full racks in bays 3 and 2, an empty one in bay 8) in
+Between demo runs, `make sim-reset` puts the demo deck back (a rack of every format in bays 1-8) in
 under a second.
 More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) explains the agent;
 [`docs/orca-integration.md`](docs/orca-integration.md) how the cell appears in Orca, and lessons learned;

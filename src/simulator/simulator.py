@@ -29,17 +29,27 @@ DEFAULT_PORTS = {
     "admin": 9000,
 }
 
-# Demo setup: a full rack in bay 3 (outer column, clearly visible from the front), an empty one in bay 8
-# (diagonally opposite, so moves between them are easy to follow) and a second full rack in bay 2 whose vials
-# have red caps, so they are easy to tell apart from bay 3's blue ones. Bay 2 is loaded last, so bay 3's vials
-# keep the weights they had before it was added.
+# Demo setup: a rack of every format, so a plan can be tried on any of them. A full 96-position rack in bay 3
+# (outer column, clearly visible from the front), an empty one in bay 8 (diagonally opposite, so moves between them
+# are easy to follow) and a second full one in bay 2 whose vials have red caps, so they are easy to tell apart from
+# bay 3's blue ones; then 50 mL tubes in bay 1 and 24-, 54-, 12- and 48-position racks in bays 4 to 7. Racks are loaded
+# in this order, so the vials of bays 3, 8 and 2 keep the weights they had before the others were added.
 DEMO_SOURCE_SLOT, DEMO_EMPTY_SLOT, DEMO_RED_SLOT = 3, 8, 2
+DEMO_DECK = (  # (bay, rack type, vials (None: full), cap colour)
+    (DEMO_SOURCE_SLOT, "sbs96", None, "blue"),
+    (DEMO_EMPTY_SLOT, "sbs96", 0, "blue"),
+    (DEMO_RED_SLOT, "sbs96", None, "red"),
+    (1, "sbs6", 4, "blue"),
+    (4, "sbs24", 10, "blue"),
+    (5, "sbs54", 30, "blue"),
+    (6, "sbs12", 7, "blue"),
+    (7, "sbs48", 20, "blue"),
+)
 
 
 def load_demo_racks(world) -> None:
-    world.load_rack(DEMO_SOURCE_SLOT, f"RACK{DEMO_SOURCE_SLOT:03d}", fill=1.0)
-    world.load_rack(DEMO_EMPTY_SLOT, f"RACK{DEMO_EMPTY_SLOT:03d}", fill=0.0)
-    world.load_rack(DEMO_RED_SLOT, f"RACK{DEMO_RED_SLOT:03d}", fill=1.0, cap="red")
+    for bay, kind, count, cap in DEMO_DECK:
+        world.load_rack(bay, f"RACK{bay:03d}", rack_type=kind, count=count, cap=cap)
 
 
 class Simulator:
@@ -147,7 +157,7 @@ class Simulator:
 
     def reset(self) -> None:
         """Back to how the simulator starts with demo racks, without restarting it: connections stay open.
-        Full racks in bays 3 and 2 (red caps), empty rack in bay 8; nothing in the gripper or an instrument;
+        The demo deck (DEMO_DECK: a rack of every format); nothing in the gripper or an instrument;
         heater off at ambient; arm at home, disabled, no error; no injected faults; balance untared."""
         self.arm.reset()
         self.world.clear()

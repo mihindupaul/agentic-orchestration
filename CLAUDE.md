@@ -38,7 +38,7 @@ until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well ->
 - One test: `python -m pytest tests/controller/test_controller.py::test_arm_fault_latches_until_cleared -q`
   (`pythonpath = ["src"]` is set in `pyproject.toml`).
 - Simulator: `make sim-up` (container + RViz) or `make sim` (headless); `make sim-reset` restores the demo deck
-  (full racks in bays 3 and 2, empty rack in bay 8) without a restart. `make sim-rack BAY=4 RACK=sbs24 COUNT=10` puts a rack in a bay. `SIM_HOST=<address>` points the targets at
+  (a rack of every format: `DEMO_DECK` in `simulator/simulator.py`) without a restart. `make sim-rack BAY=4 RACK=sbs24 COUNT=10` puts a rack in a bay. `SIM_HOST=<address>` points the targets at
   another simulator (a VM).
 - `make ctl` runs the controller service: the JSON API (`CTL_PORT`, default 8700) and the MCP endpoint where the
   agent learns the cell (`MCP_PORT`, default 8710, `/mcp/`; `curl :8710/describe` to look); `make agent-ui` opens

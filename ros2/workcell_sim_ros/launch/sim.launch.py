@@ -31,7 +31,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "demo_racks",
             default_value="true",
-            description="full racks in bays 3 and 2 (red caps), empty in bay 8",
+            description="racks of every format: 50 mL tubes in bay 1, full 96-position racks in bays 2 (red caps) and 3, 24-, 54-, 12- and 48-position racks in bays 4-7, an empty 96-position rack in bay 8",
         ),
         DeclareLaunchArgument("rviz", default_value="true"),
     ]

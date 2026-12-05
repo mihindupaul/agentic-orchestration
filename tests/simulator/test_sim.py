@@ -457,7 +457,20 @@ def test_reset_brings_back_the_demo_deck_without_dropping_connections():
             "rack_type": "sbs96",
             "occupied": [],
         }
-        assert not (await orch.adm(cmd="rack_map", slot=5))["present"]
+        bay5 = await orch.adm(
+            cmd="rack_map", slot=5
+        )  # a rack of every format: 54 positions here
+        assert bay5["rack_type"] == "sbs54" and len(bay5["occupied"]) == 30
+        assert {s: r.format.name for s, r in sim.world.racks.items() if r.present} == {
+            1: "sbs6",
+            2: "sbs96",
+            3: "sbs96",
+            4: "sbs24",
+            5: "sbs54",
+            6: "sbs12",
+            7: "sbs48",
+            8: "sbs96",
+        }
         assert (
             len((await orch.adm(cmd="rack_map", slot=2))["occupied"]) == 96
         )  # the red-capped rack

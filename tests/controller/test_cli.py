@@ -47,6 +47,10 @@ def _shell(ports, trace=lambda *a: None):
     """A CLI shell with its own event loop, connected like a viewer's would be."""
     loop = asyncio.new_event_loop()
     cell = loop.run_until_complete(Workcell.connect("127.0.0.1", ports, trace=trace))
+    from simulator.simulator import DEMO_DECK
+
+    for bay, kind, _, _ in DEMO_DECK:  # the person says what stands on the demo deck
+        cell.set_rack(bay, kind)
     return WorkcellShell(cell, loop)
 
 

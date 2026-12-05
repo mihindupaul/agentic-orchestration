@@ -1,6 +1,6 @@
 """What the person says stands on the deck, for the agent's tests: the cell cannot see its racks, so a plan carries
-it (`spec.racks`). `DEMO` is the simulator's demo deck (`make sim-reset`): full 96-position racks in bays 2 and 3,
-an empty one in bay 8."""
+it (`spec.racks`). `DEMO` is the 96-position part of the simulator's demo deck (`make sim-reset`): full racks in bays
+2 and 3, an empty one in bay 8."""
 
 from agent.spec import RackSetup, WorkflowSpec
 from controller.labware import RACK_TYPES
