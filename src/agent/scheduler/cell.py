@@ -34,13 +34,12 @@ from cheshire_drivers.driver_errors import (
     DriverRejectedError,
 )
 from cheshire_drivers.interfaces import BaseDriver, ITransporterDriver
-from cheshire_drivers.sims import SimTransporterDriver
+from cheshire_drivers.sims import BaseSimDriver, SimDriver, SimTransporterDriver
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 from orca.resource_models.devices import Device
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.runtime.device_factory_context import is_factory_bound, use_device_factory
-from orca.runtime.teachpoint_service import seeded_teachpoint_service
+from orca.driver_management.device_factory_context import use_device_factory
 
 from controller.capabilities import Capabilities, Operation
 from controller.errors import InvalidRequest
@@ -214,27 +213,6 @@ class InstrumentDriver(BaseDriver):
         return await _guard(self.core.execute(op, args))
 
 
-class SimInstrumentDriver(InstrumentDriver):
-    """Pure-simulation stand-in for a declared instrument: no controller; each operation answers with the example
-    result it declares, with any result named like a parameter taken from the request (heat at 80 C reports 80)."""
-
-    def __init__(self, name: str, operations: dict):
-        super().__init__(name, operations)
-
-    async def initialize(self) -> None:
-        self._ready = True
-
-    async def disconnect(self) -> None:
-        self._ready = False
-
-    async def run(self, op: str, params: dict | None = None) -> dict:
-        args = self.checked(op, params)
-        return {
-            **self.operations[op].example,
-            **{k: v for k, v in args.items() if k in self.operations[op].example},
-        }
-
-
 def _refuse_unsupported(cls) -> None:
     """ITransporterDriver has many arm controls this cell does not offer (single-axis moves, free mode,
     raw coordinates). Give each a body that refuses, so the class can be instantiated."""
@@ -262,30 +240,27 @@ _refuse_unsupported(CellArmDriver)
 
 
 # ------------------------------------------------------------------------------------------- devices
-class _Drivers:
-    """Driver provider bound while one of our resources is built, when no hosted provider is bound."""
+# Orca refuses a driver object handed to a resource in code (a check run would reach the instrument), so the
+# resources are built with Orca's own simulators and our drivers are bound to them after the build
+# (`embedded.Embedded`, with `DriverLayer.live_drivers()`).
+class _PlaceholderArm(SimTransporterDriver, BaseSimDriver):
+    """Orca's simulated transporter, marked as a simulator so the build accepts it (only a `BaseSimDriver` is).
+    It runs nothing: the layer's arm driver is bound before the runtime starts."""
 
-    def __init__(self, live, sim):
-        self.live, self.sim = live, sim
 
-    def build_drivers(
-        self, device_type: str, name: str, *, deck_modeling: bool = False
-    ):
-        return self.live, self.sim
+class _Simulator:
+    """Driver provider bound while the arm is built: the placeholder above."""
+
+    def build_driver(self, device_type: str, name: str, *, deck_modeling: bool = False):
+        return _PlaceholderArm(name)
 
 
 class CellArm(Transporter):
-    """The Orca transporter around the layer's arm driver."""
+    """The Orca transporter for the layer's arm (its teachpoints come from the run's setup store)."""
 
-    def __init__(
-        self, name: str, driver: CellArmDriver, teachpoints: list | None = None
-    ) -> None:
-        store = seeded_teachpoint_service(teachpoints or [])
-        if is_factory_bound():
-            super().__init__(name, teachpoint_store=store)
-        else:
-            with use_device_factory(_Drivers(driver, SimTransporterDriver(name))):
-                super().__init__(name, teachpoint_store=store)
+    def __init__(self, name: str) -> None:
+        with use_device_factory(_Simulator()):
+            super().__init__(name)
 
 
 class Instrument(Device[BaseDriver]):
@@ -293,8 +268,8 @@ class Instrument(Device[BaseDriver]):
 
     KIND = "instrument"  # advisory for Orca (labels, timeouts); the instrument's own name tells them apart
 
-    def __init__(self, name: str, live: InstrumentDriver, sim: SimInstrumentDriver):
-        super().__init__(name, live, sim)
+    def __init__(self, name: str):
+        super().__init__(name, SimDriver(name))
 
     async def run(self, op: str, params: dict | None = None) -> dict:
         return await self.driver.run(op, params)
@@ -358,10 +333,6 @@ class DriverLayer:
             n: InstrumentDriver(n, self.model.offered_by(n), self.config)
             for n in self.instruments
         }
-        self.sim_drivers = {
-            n: SimInstrumentDriver(n, self.model.offered_by(n))
-            for n in self.instruments
-        }
 
     @classmethod
     async def connect(cls, config: ControllerConfig | None = None) -> "DriverLayer":
@@ -390,14 +361,14 @@ class DriverLayer:
             for name, spec in self.instruments.items()
         ]
 
-    def resources(self, teachpoints: list) -> tuple:
-        """Fresh Orca objects for one run around the layer's drivers: ({name: Instrument}, CellArm). `teachpoints`
-        are the stations' and the run's rack wells."""
-        instruments = {
-            n: Instrument(n, self.drivers[n], self.sim_drivers[n])
-            for n in self.instruments
-        }
-        return instruments, CellArm(self.arm_name, self.arm_driver, teachpoints)
+    def resources(self) -> tuple:
+        """Fresh Orca objects for one run: ({name: Instrument}, CellArm). Orca keeps per-run state in them; the
+        drivers that run them live are `live_drivers()`."""
+        return {n: Instrument(n) for n in self.instruments}, CellArm(self.arm_name)
+
+    def live_drivers(self) -> dict:
+        """{resource name: the driver that runs it live}: the arm's and each instrument's, all to the controller."""
+        return {self.arm_name: self.arm_driver, **self.drivers}
 
 
 def teachpoint(position: str, xy: tuple, heights: dict) -> Teachpoint:

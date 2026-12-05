@@ -984,7 +984,7 @@ def test_with_the_demo_deck_the_window_serves_the_cell_over_mcp_itself(window):
 def test_the_connection_shows_the_drivers_built_from_the_declaration(
     window, monkeypatch
 ):
-    pytest.importorskip("orca")
+    pytest.importorskip("orca.driver_management.device_factory_context")  # Orca 3
     from agent.scheduler.cell import DriverLayer
     from controller.cell import capabilities
     from controller.deck import Deck

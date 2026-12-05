@@ -51,5 +51,5 @@ instrument. Everything below is invented for the simulator, or follows a public 
 - RViz look (column height, link shapes, vial 8 x 45 mm, rack height, finger offsets, colours): cosmetic constants
   at the top of `ros2/workcell_sim_ros/workcell_sim_ros/scene.py`; they never affect the simulation.
 - The controller's service rules (one operation at a time, fault latch, which errors latch) are this project's own design.
-- Orca integration is verified against Orca 2.3.0 / cheshire-drivers 1.2.0 (see `docs/orca-integration.md`). The
+- Orca integration is verified against Orca 3.1.1 / cheshire-drivers 2.1.1 (see `docs/orca-integration.md`). The
   rack is declared to Orca as a deep-well 96 plate, the closest catalog entry with the same SBS footprint.

@@ -51,7 +51,7 @@ UV ?= uv
 ORCA_PY = .venv-orca/bin/python
 orca-install:   # separate env for Orca (it installs its own PyLabRobot fork)
 	$(UV) venv --python 3.12 .venv-orca
-	$(UV) pip install --python $(ORCA_PY) "cheshire-orca @ git+https://github.com/Cheshire-Labs/orca.git@v2.3.0"
+	$(UV) pip install --python $(ORCA_PY) "cheshire-orca @ git+https://github.com/Cheshire-Labs/orca.git@v3.1.1"
 	$(UV) pip install --python $(ORCA_PY) -e ".[dev,simulator,controller,agent,ui]"
 orca-test:      # the whole suite, including the tests that run inside Orca
 	$(ORCA_PY) -m pytest -q

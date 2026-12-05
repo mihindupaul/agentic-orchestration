@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-pytest.importorskip("orca")
+pytest.importorskip("orca.driver_management.device_factory_context")  # Orca 3
 pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 pytest.importorskip("pydantic")
 
