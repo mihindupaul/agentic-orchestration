@@ -523,15 +523,26 @@ def _digits(code: str, x, y, r, a_right, z_top, pixel) -> list:
     out = []
     for k, ch in enumerate(code):
         for row, line in enumerate(DIGITS.get(ch, ())):
-            for col, lit in enumerate(line):
-                if lit == "#":
-                    z1 = z_top - (k * 4 + col) * pixel  # 3 pixels and a gap per digit
-                    a0 = a_right + row * da
-                    out += _quad(x, y, r, a0, a0 + da, z1 - pixel, z1)
+            a0 = a_right + row * da
+            col = 0
+            while col < len(line):  # each run of lit pixels in a row is one patch
+                if line[col] != "#":
+                    col += 1
+                    continue
+                run = len(line[col:]) - len(line[col:].lstrip("#"))
+                z1 = z_top - (k * 4 + col) * pixel  # 3 pixels and a gap per digit
+                out += _quad(x, y, r, a0, a0 + da, z1 - run * pixel, z1)
+                col += run
     return out
 
 
-def _code(ns_prefix, mid, x, y, z_bottom, length, code, d, frame="world"):
+def _code(ns_prefix, mid, x, y, z_bottom, length, code, d, frame="world") -> list:
+    """A vial's label markers (see _label); the same for the same vial in the same place, so built once."""
+    return list(_label(ns_prefix, mid, x, y, z_bottom, length, code, d, frame))
+
+
+@lru_cache(maxsize=4096)
+def _label(ns_prefix, mid, x, y, z_bottom, length, code, d, frame="world") -> tuple:
     """A vial's code on a label wrapped around the front of its body, as on a real ladder label: the bars (Code
     128) follow each other along the vial, and the digits, built from pixels, read down the vial beside them.
     Everything is part of the cylinder's surface (LABEL_ARC around the front)."""
@@ -562,9 +573,9 @@ def _code(ns_prefix, mid, x, y, z_bottom, length, code, d, frame="world"):
     for start, width in bars:
         z1 = top - start * cell
         ink += _band(
-            x, y, r_ink, z1 - width * cell, z1, bars_from, left - 0.04 * LABEL_ARC, 3
+            x, y, r_ink, z1 - width * cell, z1, bars_from, left - 0.04 * LABEL_ARC, 2
         )
-    label = _band(x, y, r_label, top - tall, top, right, left, 6)
+    label = _band(x, y, r_label, top - tall, top, right, left, 4)
     return [
         _m(
             f"{ns_prefix}label",
@@ -774,15 +785,18 @@ def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
     return out
 
 
-def diff(previous: dict, markers: list, full: bool = False) -> tuple:
-    """Return (changed, deleted_keys, current) so only differences go over the wire. `full` resends every
-    marker (for a late RViz) but still deletes the ones that are gone: forgetting `previous` instead would
-    leave a vial that vanished in that same tick (a reset clears whole racks) drawn for good."""
+def diff(previous: dict, markers: list, full: bool = False, resend=()) -> tuple:
+    """Return (changed, deleted_keys, current) so only differences go over the wire. `resend` are keys of markers
+    to send again even when unchanged (a slice of all of them each tick, so a late or restarted RViz catches up
+    without one huge message); `full` resends every marker. Either way the ones that are gone are deleted:
+    forgetting `previous` instead would leave a vial that vanished in that same tick (a reset clears whole racks)
+    drawn for good."""
     current = {(m["ns"], m["id"]): m for m in markers}
+    again = set(resend)
     changed = (
         list(current.values())
         if full
-        else [m for k, m in current.items() if previous.get(k) != m]
+        else [m for k, m in current.items() if previous.get(k) != m or k in again]
     )
     deleted = [k for k in previous if k not in current]
     return changed, deleted, current

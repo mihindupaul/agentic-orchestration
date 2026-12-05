@@ -327,13 +327,23 @@ def test_a_vial_label_faces_outward_so_rviz_lights_it():
 
 
 def test_the_label_prints_the_code_in_pixels_beside_its_bars():
-    """The digits are built from pixels of the label's own font, on the cylinder: as many lit squares as the font
-    has for the code's digits, beside the bars (none of the digits' squares overlaps a bar's band)."""
+    """The digits are built from the label's own pixel font, on the cylinder: one patch per run of lit pixels in
+    a row of each digit, beside the bars (two flat segments each)."""
+    import re
+
     code = "68458473060"
-    lit = sum(line.count("#") for ch in code for line in scene.DIGITS[ch])
+    runs = sum(len(re.findall("#+", line)) for ch in code for line in scene.DIGITS[ch])
     plain = {m["ns"]: m for m in scene._code("v_", 0, 0.0, 0.0, 0.0, 115.0, code, 29.0)}
-    ink = len(plain["v_bars"]["points"]) // 6  # quads
+    patches = len(plain["v_bars"]["points"]) // 6
     size, bars = scene._bars(code)
-    assert ink == lit + 3 * len(
-        bars
-    )  # the digits' pixels and the bars' three segments each
+    assert patches == runs + 2 * len(bars)
+
+
+def test_a_slice_of_unchanged_markers_is_resent_each_tick():
+    """A late RViz catches up from a slice of the unchanged markers sent each tick, never one huge message."""
+    _, snap = _snapshot()
+    markers = scene.dynamic_markers(snap)
+    _, _, shown = scene.diff({}, markers)
+    keys = sorted(shown)[:3]
+    changed, deleted, _ = scene.diff(shown, markers, resend=keys)
+    assert sorted((m["ns"], m["id"]) for m in changed) == keys and not deleted

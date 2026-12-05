@@ -37,7 +37,7 @@ MARKER_TYPES = {
     "triangles": Marker.TRIANGLE_LIST,
     "cubes": Marker.CUBE_LIST,
 }
-FULL_REFRESH_S = 5.0  # resend every marker now and then so a late RViz catches up
+FULL_REFRESH_S = 5.0  # every marker is resent within this time, a slice per tick, so a late RViz catches up
 
 
 class SimNode(Node):
@@ -65,7 +65,7 @@ class SimNode(Node):
         self.event_pub = self.create_publisher(String, "workcell/events", 50)
         self._events_sent = 0
         self._shown: dict = {}
-        self._since_full = FULL_REFRESH_S
+        self._refresh_at = 0  # where the rotating resend has got to
 
         self._loop = asyncio.new_event_loop()
         self._boot_error = None
@@ -124,11 +124,15 @@ class SimNode(Node):
             )
         )
         markers = scene.dynamic_markers(snap, self.sim.layout)
-        self._since_full += self._scene_period
-        full = self._since_full >= FULL_REFRESH_S
-        if full:
-            self._since_full = 0.0
-        changed, deleted, self._shown = scene.diff(self._shown, markers, full=full)
+        # Resend a slice of the unchanged markers each tick rather than all of them every few seconds: one message
+        # with every vial's label is megabytes, and RViz stalls on it (a placed vial then seems to ride up with
+        # the gripper until RViz catches up).
+        keys = sorted((m["ns"], m["id"]) for m in markers)
+        share = max(1, math.ceil(len(keys) * self._scene_period / FULL_REFRESH_S))
+        start = self._refresh_at % max(1, len(keys))
+        resend = keys[start : start + share]
+        self._refresh_at = start + share
+        changed, deleted, self._shown = scene.diff(self._shown, markers, resend=resend)
         if changed or deleted:
             arr = self._array(changed)
             for ns, mid in deleted:
