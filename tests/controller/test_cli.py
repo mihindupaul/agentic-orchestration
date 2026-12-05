@@ -137,12 +137,8 @@ def test_heat_temp_and_heater_off():
             "temp",
         ):
             shell.onecmd(line)
-        assert said[-2].startswith("heating to 60 C, now ") and "HEATING" in said[-1]
-        shell.loop.run_until_complete(
-            asyncio.sleep(0.05)
-        )  # ~250 simulated seconds at 5000x
-        shell.onecmd("temp")
-        assert said[-1] == "heater 60.0 C, target 60 C, STABLE"
+        assert said[-2].startswith("reached 60 C (now ")  # heat waits for the heater
+        assert said[-1].endswith(", target 60 C, STABLE")
         shell.onecmd("heater off")
         shell.onecmd("temp")
         assert said[-2] == "heater off" and said[-1].endswith("off, OFF")

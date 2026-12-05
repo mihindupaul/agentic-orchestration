@@ -7,7 +7,7 @@ import os
 import pytest
 
 pytest.importorskip("PySide6")
-pytest.importorskip("anthropic")
+pytest.importorskip("pydantic_ai")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from types import SimpleNamespace  # noqa: E402
 
@@ -49,6 +49,9 @@ def no_api(monkeypatch):
             pass
 
     monkeypatch.setattr(ui, "PlanWorker", Silent)
+    monkeypatch.setattr(
+        ui, "local_models", lambda url=None: []
+    )  # never the local Ollama of whoever runs the tests
 
 
 def _settle(w, app):
@@ -74,7 +77,7 @@ def test_picking_an_example_sends_it_as_a_new_conversation(window):
     )  # sent, the old one gone
 
 
-def test_an_example_picked_while_claude_plans_drops_the_old_conversation(
+def test_an_example_picked_while_the_ai_plans_drops_the_old_conversation(
     window, monkeypatch
 ):
     import threading
@@ -107,7 +110,7 @@ def test_an_example_picked_while_claude_plans_drops_the_old_conversation(
     monkeypatch.setattr(ui, "PlanWorker", Quiet)
     w.load_button.menu().actions()[
         0
-    ].trigger()  # a new conversation while Claude still works
+    ].trigger()  # a new conversation while the AI still works
     assert old in w.abandoned and w.planner is not old
     release.set()
     old.wait(2000)
@@ -204,7 +207,7 @@ QUESTION = SimpleNamespace(
 )
 
 
-def test_a_question_from_claude_stays_in_the_conversation_and_the_next_message_answers_it(
+def test_a_question_from_the_ai_stays_in_the_conversation_and_the_next_message_answers_it(
     window, monkeypatch
 ):
     from agent import ui
@@ -214,7 +217,7 @@ def test_a_question_from_claude_stays_in_the_conversation_and_the_next_message_a
     w.planned(QUESTION)
     assert (
         w.pages.currentIndex() == ui.DESCRIBE
-        and w.state.text() == "Claude is waiting for your answer"
+        and w.state.text() == "the AI is waiting for your answer"
     )
     assert "Which temperature?" in w.reply.toPlainText() and w.send_button.isEnabled()
     assert not w.run_button.isEnabled() and 'href="run:' not in w.reply.toHtml()
@@ -261,7 +264,7 @@ def test_enter_sends_and_shift_enter_starts_a_new_line(window, monkeypatch):
     assert sent == ["first line\n"]
 
 
-def test_send_waits_while_claude_is_planning(window, monkeypatch):
+def test_send_waits_while_the_ai_is_planning(window, monkeypatch):
     import threading
 
     from agent import ui
@@ -285,7 +288,7 @@ def test_send_waits_while_claude_is_planning(window, monkeypatch):
         w.message.setPlainText("again")
         w.send()  # ignored while planning
         assert w.message.toPlainText() == "again"
-        assert w.reply.toPlainText().strip().endswith("Claude is planning ...")
+        assert w.reply.toPlainText().strip().endswith("AI is planning ...")
     finally:
         go.set()
         w.planner.wait(2000)
@@ -353,7 +356,7 @@ def test_run_is_offered_only_for_a_plan_marked_ready_and_the_window_stays_on_the
     w.new_conversation()
     w.planned(
         _plan_result(ready=False)
-    )  # accepted but not ready: Claude wants an answer
+    )  # accepted but not ready: the AI wants an answer
     assert not w.run_button.isEnabled() and RUN not in w.reachable_steps()
     w.planned(_plan_result(ready=True))
     assert (
@@ -387,17 +390,17 @@ def test_a_message_after_a_ready_plan_refines_it_in_the_same_conversation(
     w.planner.wait(2000)
     app.processEvents()
     assert histories == [_plan_result(ready=True).conversation]
-    w.new_conversation()  # Claude never answered: start again
+    w.new_conversation()  # the AI never answered: start again
 
 
 def test_the_message_hint_shows_only_before_the_conversation_starts(window):
     w, _ = window
     w.new_conversation()
-    assert w.message.placeholderText().startswith("Message Claude")
+    assert w.message.placeholderText().startswith("Message the AI")
     w.planned(QUESTION)
     assert w.message.placeholderText() == ""
     w.new_conversation()
-    assert w.message.placeholderText().startswith("Message Claude")
+    assert w.message.placeholderText().startswith("Message the AI")
 
 
 def test_new_conversation_clears_the_chat_and_the_plan(window):
@@ -675,13 +678,13 @@ def test_the_conversation_shows_requests_tool_calls_and_replies_in_order(
         text.index(s)
         for s in (
             "Heat the first four",
-            "Claude calls describe_cell({})",
-            'Claude calls rack_inventory({"bay": 3})',
+            "AI calls describe_cell({})",
+            'AI calls rack_inventory({"bay": 3})',
             "Planned.",
         )
     ]
     assert order == sorted(order) and "planning ..." not in text
-    assert w.feed.toPlainText() == ""  # Claude's activity stays out of the Run feed
+    assert w.feed.toPlainText() == ""  # the AI's activity stays out of the Run feed
     w.new_button.click()  # a new conversation
     assert w.reply.toPlainText() == "" and w.activity == []
 
@@ -735,7 +738,7 @@ def test_a_confirmed_plan_shows_green_in_the_conversation(window):
     w.new_conversation()
     w.planned(QUESTION)
     w.planned(_plan_result(ready=True))
-    assert [kind for kind, _ in w.activity] == ["claude", "plan"]
+    assert [kind for kind, _ in w.activity] == ["ai", "plan"]
     html = w.reply.toHtml()
     from PySide6.QtGui import QColor
     from agent.ui import _mix
@@ -773,69 +776,217 @@ def test_run_this_under_a_confirmed_plan_goes_to_the_run_step_with_that_plan(win
         w.demo_deck.setChecked(False)
 
 
-def test_the_api_key_is_set_under_the_gear_and_kept_in_qt_settings(
+def test_the_model_and_a_key_per_provider_are_set_under_the_gear_and_kept_in_qt_settings(
     window, tmp_path, monkeypatch
 ):
     from PySide6.QtWidgets import QDialog, QLineEdit
 
+    from agent.planner import MODEL, MODELS
+
     _, app = window
     store = _store(tmp_path / "agent.ini")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     w = Window(store)
     try:
-        field = w.settings.api_key
+        s = w.settings
         assert (
-            field.echoMode() == QLineEdit.Password
-            and field.text() == ""
-            and w.settings.key() == ""
+            s.model.currentText() == MODEL
+            and [s.model.itemText(i) for i in range(s.model.count())] == MODELS
         )
-        field.setText("  sk-ant-new  ")
+        assert set(s.keys) == {"anthropic", "google"}
+        assert all(
+            f.echoMode() == QLineEdit.Password and f.text() == ""
+            for f in s.keys.values()
+        )
+        s.model.setCurrentText("google:gemini-3.8-flash")
+        s.keys["anthropic"].setText("  sk-ant-new  ")
+        s.keys["google"].setText("AIza-new")
         monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
         w.open_settings()
-        assert _store(tmp_path / "agent.ini").value("anthropic_api_key") == "sk-ant-new"
+        saved = _store(tmp_path / "agent.ini")
+        assert saved.value("model") == "google:gemini-3.8-flash"
         assert (
-            Window(store).settings.api_key.text() == "sk-ant-new"
-        )  # there again in the next window
-        field.setText("typed, then Cancel")
+            saved.value("anthropic_api_key") == "sk-ant-new"
+            and saved.value("google_api_key") == "AIza-new"
+        )
+        again = Window(store).settings  # there again in the next window
+        assert (
+            again.model.currentText() == "google:gemini-3.8-flash"
+            and again.keys["google"].text() == "AIza-new"
+        )
+
+        s.model.setCurrentText("anthropic:claude-opus-5-5")  # typed, then Cancel
+        s.keys["google"].setText("typed, then Cancel")
         monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Rejected)
         w.open_settings()
-        assert field.text() == "sk-ant-new" and w.settings.key() == "sk-ant-new"
-        field.setText("")  # an empty field forgets the key
+        assert (
+            s.model.currentText() == "google:gemini-3.8-flash"
+            and s.keys["google"].text() == "AIza-new"
+        )
+        assert (
+            s.model_name() == "google:gemini-3.8-flash"
+            and s.key("google") == "AIza-new"
+        )
+
+        s.keys["anthropic"].setText("")  # an empty field forgets that key
         monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
         w.open_settings()
         assert _store(tmp_path / "agent.ini").value("anthropic_api_key") is None
+        assert _store(tmp_path / "agent.ini").value("google_api_key") == "AIza-new"
     finally:
         logging.getLogger("orca").removeHandler(w.log_feed)
 
 
-def test_without_a_key_sending_says_where_to_set_it_and_calls_nothing(
+def test_without_the_models_key_sending_says_which_key_and_calls_nothing(
     window, tmp_path, monkeypatch
 ):
     _, app = window
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    w = Window(_store(tmp_path / "agent.ini"))
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    store = _store(tmp_path / "agent.ini")
+    store.setValue(
+        "anthropic_api_key", "sk-ant-only"
+    )  # a Claude key, but Gemini chosen
+    store.setValue("model", "google:gemini-3.8-flash")
+    w = Window(store)
     try:
         w.message.setPlainText("weigh row A of bay 3")
         w.send()
         assert w.planner is None and w.send_button.isEnabled()
-        assert w.activity[-1][0] == "failed" and "⚙" in w.activity[-1][1]
+        kind, text = w.activity[-1]
+        assert kind == "failed" and "No Google API key" in text and "⚙" in text
         monkeypatch.setenv(
-            "ANTHROPIC_API_KEY", "sk-ant-from-the-shell"
+            "GEMINI_API_KEY", "AIza-from-the-shell"
         )  # an exported key still works
-        assert w.settings.key() == "sk-ant-from-the-shell"
+        assert w.settings.key("google") == "AIza-from-the-shell"
+
+        store.setValue(
+            "model", "openai:gpt-5"
+        )  # a provider this project does not install
+        w.settings.restore()
+        w.message.setPlainText("weigh row A of bay 3")
+        w.send()
+        assert w.planner is None and "unknown model" in w.activity[-1][1]
     finally:
         logging.getLogger("orca").removeHandler(w.log_feed)
 
 
-def test_the_planner_uses_the_key_from_the_settings(monkeypatch):
+def test_the_planner_gets_the_model_and_its_key_and_reports_tool_calls(monkeypatch):
     from agent import ui
 
-    seen = {}
+    seen, calls = {}, []
 
-    def fake_plan(request, inventory, history=None, on_message=None, client=None):
-        seen["key"] = client.api_key
+    def fake_plan(
+        request,
+        inventory,
+        history=None,
+        model=None,
+        api_key=None,
+        ollama_url=None,
+        mcp_url=None,
+        on_tool_call=None,
+    ):
+        seen.update(model=model, key=api_key, mcp=mcp_url)
+        on_tool_call("rack_inventory", {"bay": 3})
         return SimpleNamespace()
 
     monkeypatch.setattr(ui, "plan_workflow", fake_plan)
-    RealPlanWorker("anything", DemoInventory(), api_key="sk-ant-settings").run()
-    assert seen["key"] == "sk-ant-settings"
+    worker = RealPlanWorker(
+        "anything",
+        DemoInventory(),
+        model="google:gemini-3.8-flash",
+        api_key="AIza-settings",
+        mcp_url="http://127.0.0.1:8710/mcp/",
+    )
+    worker.tool_call.connect(calls.append)
+    worker.run()
+    assert seen == {
+        "model": "google:gemini-3.8-flash",
+        "key": "AIza-settings",
+        "mcp": "http://127.0.0.1:8710/mcp/",
+    }
+    assert calls == ['rack_inventory({"bay": 3})']
+
+
+def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
+    window, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QDialog
+
+    from agent import ui
+    from agent.planner import OLLAMA_URL
+
+    _, app = window
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    asked = []
+    monkeypatch.setattr(
+        ui, "local_models", lambda url=None: asked.append(url) or ["ollama:gemma4:26b"]
+    )
+    store = _store(tmp_path / "agent.ini")
+    w = Window(store)
+    try:
+        s = w.settings
+        assert (
+            s.ollama_url.text() == "" and s.ollama_url.placeholderText() == OLLAMA_URL
+        )  # empty: the default
+        monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
+        w.open_settings()  # opening asks Ollama which models it has
+        assert asked == [OLLAMA_URL] and "ollama:gemma4:26b" in [
+            s.model.itemText(i) for i in range(s.model.count())
+        ]
+        s.model.setCurrentText("ollama:gemma4:26b")
+        s.ollama_url.setText("http://192.168.64.1:11434/v1")
+        w.open_settings()
+        assert (
+            store.value("model") == "ollama:gemma4:26b"
+            and store.value("ollama_url") == "http://192.168.64.1:11434/v1"
+        )
+
+        w.message.setPlainText("weigh row A of bay 3")
+        w.send()  # no key anywhere, and it still plans
+        _settle(w, app)
+        assert w.planner is not None and w.activity[-1][0] != "failed"
+        assert (w.planner.model, w.planner.api_key, w.planner.ollama_url) == (
+            "ollama:gemma4:26b",
+            "",
+            "http://192.168.64.1:11434/v1",
+        )
+    finally:
+        logging.getLogger("orca").removeHandler(w.log_feed)
+
+
+def test_with_the_demo_deck_the_window_serves_the_cell_over_mcp_itself(window):
+    import json
+    import urllib.request
+
+    w, _app = window
+    w.demo_deck.setChecked(True)
+    try:
+        url = w._mcp_url()
+        assert w._mcp_url() == url  # started once, then reused
+        with urllib.request.urlopen(url.removesuffix("mcp/") + "racks/3") as reply:
+            assert json.load(reply)["count"] == 96  # the demo deck's full rack
+    finally:
+        w.demo_deck.setChecked(False)
+    assert w._mcp_url() == w.settings.mcp_url() == "http://127.0.0.1:8710/mcp/"
+
+
+def test_the_connection_shows_the_drivers_built_from_the_declaration(
+    window, monkeypatch
+):
+    pytest.importorskip("orca")
+    from agent.scheduler.cell import DriverLayer
+    from controller.cell import capabilities
+    from controller.deck import Deck
+
+    w, _app = window
+    monkeypatch.setattr(
+        w, "_build_layer", lambda: None
+    )  # no connection to a real controller here
+    w.demo_deck.setChecked(False)
+    w._layer_built(DriverLayer(capabilities()), w._address())
+    w.show_connection("connected", "controller answers")
+    assert "drivers: arm + balance, scanner, heater" in w.connection.toolTip()
+    w.layer = w.layer_address = None

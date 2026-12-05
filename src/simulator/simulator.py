@@ -8,7 +8,13 @@ from .config import HeaterSpec, Layout, Timing
 from .devices import Balance, Heater, Scanner
 from .faults import KNOWN_FAULTS, Faults
 from .kinematics import ik
-from .servers import ArmProtocol, serve_admin, serve_arm, serve_feedback, serve_lines
+from .servers import (
+    ArmProtocol,
+    serve_admin,
+    serve_arm,
+    serve_feedback,
+    serve_instrument,
+)
 from .world import World
 
 DEFAULT_PORTS = {
@@ -70,9 +76,18 @@ class Simulator:
             ("arm_dashboard", serve_arm(proto, host, self.ports["arm_dashboard"])),
             ("arm_motion", serve_arm(proto, host, self.ports["arm_motion"])),
             ("arm_feedback", serve_feedback(self, host, self.ports["arm_feedback"])),
-            ("balance", serve_lines(self.balance.handle, host, self.ports["balance"])),
-            ("scanner", serve_lines(self.scanner.handle, host, self.ports["scanner"])),
-            ("heater", serve_lines(self.heater.handle, host, self.ports["heater"])),
+            (
+                "balance",
+                serve_instrument(self.balance.handle, host, self.ports["balance"]),
+            ),
+            (
+                "scanner",
+                serve_instrument(self.scanner.handle, host, self.ports["scanner"]),
+            ),
+            (
+                "heater",
+                serve_instrument(self.heater.handle, host, self.ports["heater"]),
+            ),
             ("admin", serve_admin(self, host, self.ports["admin"])),
         ]
         for name, coro in specs:

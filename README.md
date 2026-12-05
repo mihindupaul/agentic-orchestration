@@ -11,27 +11,33 @@ agent.
         │
 planning agent ──(spec, checked, approved)──> Orca ──(driver plug-in)──> workcell controller ──TCP──> devices
   src/agent            compiled at runtime            agent/scheduler    src/controller            src/simulator
-  (Claude API)                                                              (Mac)                     (ROS2 + RViz)
+  (Claude or Gemini)                                                        (Mac)                     (ROS2 + RViz)
+        ▲                                                                     │
+        └── MCP: the cell describes itself (describe_cell, rack_inventory) ───┘
 ```
 
 The split is deliberate. The devices are kept simple: the arm moves to x, y, z and opens or closes its gripper,
-the instruments read or heat whatever is in front of them. The controller on the Mac owns everything that knows
-the cell: the deck file (where each bay, well and station is), labware operations such as "pick 3 A1" or "place
-scanner", and a small service that owns the hardware and runs one operation at a time. Rack jobs are not in the
-controller: they are Orca workflows built from its operations.
+the instruments read or heat whatever is in front of them. No device is assumed to finish at once: an instrument
+acknowledges a command straight away and reports its completion later (a heat completes when the heater is stable
+at its target), matched to the request by an id. The controller on the Mac owns everything that knows the cell:
+the deck, declared in code (where each bay, well and station is), labware operations such as "pick 3 A1" or "place scanner",
+and a small service that owns the hardware and runs one operation per instrument at a time. It also describes the
+cell to the planning agent over MCP (Model Context Protocol), so the agent carries no description of the cell of
+its own. Rack jobs are not in the controller: they are Orca workflows built from its operations.
 
 ## Quick start
 Needs [Docker](https://docs.docker.com/get-docker/) (running), [uv](https://docs.astral.sh/uv/) and an
-[Anthropic API key](https://console.anthropic.com/).
+[Anthropic API key](https://console.anthropic.com/) (or a
+[Gemini API key](https://aistudio.google.com/apikey)).
 ```
 git clone https://github.com/mihindupaul/agentic-orchestration.git && cd agentic-orchestration
 make orca-install                          # Orca, the controller, the agent and its window
 make sim-up sim-view                       # simulator + 3D view in your browser (first build: a few minutes)
-make ctl                                   # the controller; leave it running, and in a second terminal:
-make agent-ui                              # your API key under ⚙, then pick an example and Run on the cell
+make ctl                                   # the controller (API :8700, MCP :8710); leave it running, then:
+make agent-ui                              # model and API key under ⚙, then pick an example and Run on the cell
 ```
-The window keeps the key on your computer (Qt's settings, outside the repository); a key exported as
-`ANTHROPIC_API_KEY` works too.
+The window keeps the model and keys on your computer (Qt's settings, outside the repository); a key exported
+as `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` works too.
 Between demo runs, `make sim-reset` puts the demo deck back (full racks in bays 3 and 2, an empty one in bay 8) in
 under a second.
 More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) explains the agent;
@@ -50,6 +56,28 @@ https://github.com/user-attachments/assets/27596fc6-7301-4037-9c60-302a8f8093b3
 Both prompts are in [`examples/agent_requests/`](examples/agent_requests/) (`01_single_flow`, `02_3_flows`), so the
 comparison can be run again on the simulator.
 
+## The AI planning agent
+`src/agent` is an AI agent that turns a request in plain words into a run on the cell. The AI is an LLM, Claude by
+default or Gemini, through [Pydantic AI](https://github.com/pydantic/pydantic-ai)'s agent loop (pick the model under ⚙ in the
+window). It learns the cell from the cell: the controller's MCP endpoint publishes `describe_cell` (bays, racks,
+instruments, the steps and their limits) and `rack_inventory` (what is on the deck now), and the agent's MCP
+client offers them to the AI next to its own tools. Asked to "describe the workcell", it reports the cell's
+whole configuration from `describe_configuration` (every device with the code that drives it, its protocol,
+ports and settings, every operation with its parameters and limits), so a person can check the setup. With that it hands in a
+**workflow spec**: data, never code, built from a fixed menu of steps (scan, weigh, heat) and per-vial rules ("skip
+the heat for vials under 2 g", "heat codes starting with 10 to 80 C"), with vials going to the wells the person
+names, in another rack or the same one ("swap row A with row H"). Plain code does everything that has to be
+right: it checks the spec against the live deck, a person approves it, and a compiler builds the Orca workflow (one
+thread per vial) that runs through the controller. The AI plans; it is not called while a plan runs. When something
+is missing, it asks instead of guessing.
+
+A small PySide6 window ties it together for demos: chat with the AI about what should happen (or pick an
+example), see the confirmed plan with its job size and deck check, **Run this**, approve, then watch Orca's run
+state and every vial's status, and stop the run if needed. Off-topic questions get a light-hearted nudge back to
+planning. See
+[`src/agent/README.md`](src/agent/README.md) for how it works and why, and
+[`examples/agent_requests/`](examples/agent_requests/) for requests to try.
+
 ## Built on Orca
 The workflow layer is [Orca](https://github.com/Cheshire-Labs/orca) by [Cheshire Labs](https://cheshirelabs.io), a lab
 automation scheduler and workflow orchestrator, with its driver layer
@@ -64,60 +92,50 @@ orchestrate this workcell without changing a line of Orca, and its source and ex
 plug-in. Orca and cheshire-drivers are source-available under the Server Side Public License (SSPL-1.0); this
 repository uses them as dependencies only and includes none of their code.
 
-## The AI planning agent
-`src/agent` is an AI agent that turns a request in plain words into a run on the cell. The AI is Claude, through
-the Claude API and the SDK's tool runner: it looks at the cell and the deck with a few tools and hands in a
-**workflow spec**: data, never code, built from a fixed menu of steps (scan, weigh, heat) and per-vial rules ("skip
-the heat for vials under 2 g", "heat codes starting with 10 to 80 C"), with vials going to the wells the person
-names, in another rack or the same one ("swap row A with row H"). Plain code does everything that has to be
-right: it checks the spec against the live deck, a person approves it, and a compiler builds the Orca workflow (one
-thread per vial) that runs through the controller. The AI plans; it is not called while a plan runs. When something
-is missing, it asks instead of guessing.
-
-A small PySide6 window ties it together for demos: chat with Claude about what should happen (or pick an
-example), see the confirmed plan with its job size and deck check, **Run this**, approve, then watch Orca's run
-state and every vial's status, and stop the run if needed. Off-topic questions get a light-hearted nudge back to
-planning. See
-[`src/agent/README.md`](src/agent/README.md) for how it works and why, and
-[`examples/agent_requests/`](examples/agent_requests/) for requests to try.
-
 ## Status
-Tests cover the simulator, the deck file against the simulated cell, labware operations, the controller service
-(one operation at a time, fault latch, invalid requests, API) and the workcell CLI. Status of each part:
+Tests cover the simulator (including the instruments' accept-then-complete protocol), the declared deck against the
+simulated cell, labware operations, the controller service (one operation at a time, fault latch, invalid
+requests, API), its MCP endpoint (tools and REST, on the live stack) and the workcell CLI. Status of each part:
 
 | Part | State |
 |---|---|
 | `simulator` | tested |
-| `controller` (deck, operations, service, API, CLI; see [its README](src/controller/README.md)) | tested against the simulator |
+| `plr_simulator_drivers` (PyLabRobot-style drivers for the simulator's devices; see `docs/plr-drivers.md`) | tested against the simulator, without the controller |
+| `controller` (deck, operations, service, API, MCP endpoint, CLI; see [its README](src/controller/README.md)) | tested against the simulator |
 | `agent/scheduler` (Orca drivers, devices, Orca embedded) | drivers tested against the simulator in Orca 2.3.0's environment (`make orca-test`); compiled plans run live through the controller to the simulator |
 | `agent` (planner, validator, compiler, window) | tested without the API (a scripted stand-in) and against the simulator; plans run live on the simulator |
 | `ros2/` | scene tested on the Mac; runs in the container (`ros2/docker`) or the UTM VM (`ros2/vm`) |
 
 ## Docs
-See `docs/architecture.md`, `docs/orca-integration.md`, `docs/simulator-vm.md`, `docs/assumptions.md` and
+See `docs/architecture.md`, `docs/orca-integration.md`, `docs/plr-drivers.md`, `docs/simulator-vm.md`, `docs/assumptions.md` and
 `docs/provenance.md`.
 
 ## Possible improvements
 Directions this could grow in, kept here as a record of what the project does not do yet. None of them is
 planned.
 
-1. **Controller reflection.** The controller would describe itself through its API: its devices and their
-   operations, the stations, the bays and the deck geometry. The Orca topology (`agent/scheduler/cell.py`,
-   `layout()`) and the agent's `describe_cell` would then be derived from that description instead of being
-   written for this one cell, so a different deck or an extra instrument would need no code change on the Orca
-   or agent side.
-2. **Evals.** Run the example requests in `examples/agent_requests/` as a set and score the results (the right
+1. **Racks per bay, named by the plan.** The controller declares its devices, operations, bays and rack types;
+   the agent plans and validates from them and Orca's driver layer is built from them. One thing still assumes
+   this cell: every bay holds the same rack (`controller/cells/simulator01/deck.py` puts `SBS96` in each). A plan
+   could name the rack it places in each bay, from the rack types the controller publishes.
+2. **A library of known hardware and labware, and more cells.** The controller already keeps each cell in its own
+   folder (`controller/cells/simulator01/`) and the kinds of device and rack types beside them (`controller/kinds.py`, `controller/labware.py`). Next:
+   each device type declares the operations it offers, with its native parameter ranges and results, so the
+   controller dispatches an operation to whichever instance offers it and a cell could have two heaters or another
+   balance just by declaring them; vial types next to the rack types; further cells (another simulator, real
+   hardware with taught positions and no admin port) as further folders, chosen with one setting (`--cell`).
+3. **Evals.** Run the example requests in `examples/agent_requests/` as a set and score the results (the right
    processes, steps and rules, a question where one is expected), to measure prompt and model changes.
-3. **Saved plans.** Save an approved spec and run it again later, from the window, without calling the model.
-4. **A time estimate before a run**, from operation timings measured on the simulator, shown with the job size.
-5. **Recovery after a stop.** A stopped run leaves a vial in an instrument or the gripper; a recovery step would
+4. **Saved plans.** Save an approved spec and run it again later, from the window, without calling the model.
+5. **A time estimate before a run**, from operation timings measured on the simulator, shown with the job size.
+6. **Recovery after a stop.** A stopped run leaves a vial in an instrument or the gripper; a recovery step would
    find it and put it back.
-6. **A richer rule vocabulary**: comparing a vial with the others (above the row average), or tests that combine
+7. **A richer rule vocabulary**: comparing a vial with the others (above the row average), or tests that combine
    two values.
-7. **An MCP server** over the agent's tools, so other AI clients could plan for the cell too.
 
 ## Acknowledgements
-Orca builds on the work of the [PyLabRobot](https://github.com/PyLabRobot/pylabrobot) community. The 3D view uses
+Orca builds on the work of the [PyLabRobot](https://github.com/PyLabRobot/pylabrobot) community. The agent's
+model calls go through [Pydantic AI](https://github.com/pydantic/pydantic-ai). The 3D view uses
 [ROS 2](https://docs.ros.org) and RViz, and the browser view uses [noVNC](https://github.com/novnc/noVNC).
 
 ## Disclaimer
@@ -130,4 +148,5 @@ connected to real hardware or used for any safety-critical purpose.
 Licensed under the MIT License, see [LICENSE](LICENSE).
 
 DOBOT and other product names are used only to describe compatibility. This is an independent educational project,
-not affiliated with or endorsed by Cheshire Labs, DOBOT, Anthropic or any other company named here.
+not affiliated with or endorsed by Cheshire Labs, DOBOT, Anthropic, Google, Pydantic or any other company named
+here.

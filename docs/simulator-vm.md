@@ -41,7 +41,7 @@ Setup scripts and steps: `ros2/vm/README.md`.
   The simulator binds `0.0.0.0` in the VM; ports above must be reachable from the Mac.
 - The admin port (9000) is a simulator-only back door: what an operator does by hand (load or remove racks),
   fault injection, and ground truth for tests. It never tells a client where things are; positions come from the
-  controller's deck file (`src/controller/decks/workcell.json`). Real hardware has no admin port, so the
+  controller's declared deck (`src/controller/cells/simulator01/deck.py`). Real hardware has no admin port, so the
   controller treats it as optional.
 
 ## RViz scene

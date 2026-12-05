@@ -99,6 +99,9 @@ class Heater:
 
     STATUS            -> OK,<OFF|HEATING|STABLE>,<VIAL|EMPTY>
     SET,<celsius>     -> OK,<target>        (25-100 C, needs a vial in the well; ERR,RANGE / ERR,NO_VIAL)
+    HEAT,<celsius>    -> OK,REACHED,<current>   as SET, but the reply is the completion: it comes only once the
+                         well is STABLE at the target. ERR,TIMEOUT if it is not within `reach_timeout_s`,
+                         ERR,ABORTED if an OFF or another SET/HEAT comes first (from another connection).
     OFF               -> OK,OFF             (cools back toward ambient)
     TEMP              -> T,<current>,<target>,<state>   (target is ambient when off)
 
@@ -108,6 +111,7 @@ class Heater:
     """
 
     STEP_S = 0.05
+    WATCH_S = 0.1  # how often (simulated seconds) a pending HEAT looks at the state
 
     def __init__(self, world, clock, spec, faults, arm):
         self.world, self.clock, self.spec, self.faults, self.arm = (
@@ -124,6 +128,7 @@ class Heater:
         self._plateau = False  # fault: never get closer than timeout_short_c
         self._in_band_s = 0.0
         self._t = clock.now()
+        self._setting = 0  # counts SET, HEAT and OFF: a pending HEAT gives up when another one comes
 
     def reset(self) -> None:
         """Simulator reset (admin): off and back at ambient at once."""
@@ -174,6 +179,7 @@ class Heater:
 
     def _set(self, target: float) -> None:
         sp = self.spec
+        self._setting += 1
         self.target, self._in_band_s = target, 0.0
         self._plateau = self.faults.consume("heater_timeout")
         self._overshoot = not self._plateau and self.faults.consume("heater_overshoot")
@@ -194,6 +200,7 @@ class Heater:
             target = self.spec.ambient_c if self.target is None else self.target
             return f"T,{self.celsius:.1f},{target:.1f},{self.state}"
         if cmd == "OFF":
+            self._setting += 1
             self.target, self._setpoint, self._overshoot, self._in_band_s = (
                 None,
                 self.spec.ambient_c,
@@ -202,7 +209,7 @@ class Heater:
             )
             self.world.log("heater", state="off")
             return "OK,OFF"
-        if cmd != "SET":
+        if cmd not in ("SET", "HEAT"):
             return "ERR,UNKNOWN_COMMAND"
         try:
             target = float(arg)
@@ -214,4 +221,19 @@ class Heater:
             return "ERR,NO_VIAL"
         self._set(target)
         self.world.log("heater", state="set", target=target)
-        return f"OK,{target:.1f}"
+        if cmd == "SET":
+            return f"OK,{target:.1f}"
+        return await self._reached(target)
+
+    async def _reached(self, target: float) -> str:
+        """The reply to HEAT: wait (in simulated time) until the well is stable at `target`."""
+        setting, deadline = self._setting, self.clock.now() + self.spec.reach_timeout_s
+        while self.state != "STABLE":
+            if self._setting != setting:
+                return "ERR,ABORTED"
+            if self.clock.now() >= deadline:
+                self.world.log("heater", state="timeout", target=target)
+                return "ERR,TIMEOUT"
+            await self.clock.sleep(self.WATCH_S)
+        self.world.log("heater", state="reached", target=target)
+        return f"OK,REACHED,{self.celsius:.1f}"

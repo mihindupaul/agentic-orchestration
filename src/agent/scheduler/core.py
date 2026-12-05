@@ -1,13 +1,13 @@
 """Everything the Orca driver does, minus the Orca types.
 
-The cell's Orca drivers (cell.py) offer one action per controller operation (pick, place, home, scan, weigh,
-tare, heat, temperature, heater_off). Orca workflows compose them: which vials, in what order, what to do when
-a code will not read. Nothing here sequences vials.
+The cell's Orca drivers (cell.py) offer the controller's operations as the controller declares them (its
+`capabilities`, read once when the driver layer is built); nothing here lists them. Orca workflows compose them:
+which vials, in what order, what to do when a code will not read. Nothing here sequences vials.
 
 Outcomes are split the way a workflow needs them:
   - results it can branch on come back as data: a no-read (`code` is None), a heater that has not
-    settled yet (`stable` False), a pick that found no vial (`picked` False). `heat` only starts heating:
-    waiting for the temperature is the workflow's decision;
+    settled yet (`stable` False), a pick that found no vial (`picked` False). `heat` returns when the
+    heater reports the target reached (its completion); how long to hold it there is the workflow's decision;
   - CoreRefused: nothing happened, the station is busy or faulted;
   - CoreRejected: the request can never work as written (no such bay, nothing to place);
   - CoreFailed: something went wrong in the cell (vial lost, arm fault) and an operator is needed;
@@ -32,18 +32,6 @@ from controller.errors import (
     OperationError,
     ControllerError,
     VialLost,
-)
-
-ACTIONS = (
-    "pick",
-    "place",
-    "home",
-    "scan",
-    "weigh",
-    "tare",
-    "heat",
-    "temperature",
-    "heater_off",
 )
 
 
@@ -104,12 +92,19 @@ class CellCore:
         await self.ctl.close()
 
     # ------------------------------------------------------------------ actions
+    async def capabilities(self) -> dict:
+        """What the controller declares it can do (its capability model, as data)."""
+        await self.connect()
+        try:
+            return (await self.ctl.call("capabilities"))["capabilities"]
+        except (ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
+            raise CoreUnknown(f"capabilities: no answer from the controller: {exc}")
+
     async def execute(self, action: str, params: dict | None = None) -> dict:
-        """Run one station action and return its result. A place is given as `where`: "3 A1" for a rack
+        """Run one controller operation and return its result. The caller has checked the arguments against
+        the declaration; the controller checks them again. A place is given as `where`: "3 A1" for a rack
         well, "scanner" for a station."""
-        if action not in ACTIONS:
-            raise CoreRejected(f"unknown action {action!r} (have {', '.join(ACTIONS)})")
-        args = self._arguments(action, dict(params or {}))
+        args = dict(params or {})
         await self.connect()
         try:
             out = await self.ctl.call(action, **args)
@@ -134,24 +129,4 @@ class CellCore:
         out.pop("ok", None)
         if action == "pick":
             out["picked"] = True
-        if action == "scan":
-            out["read"] = out["code"] is not None
         return out
-
-    @staticmethod
-    def _arguments(action: str, p: dict) -> dict:
-        if action in ("pick", "place"):
-            if "where" in p:
-                return {"where": p["where"]}
-            if "station" in p:
-                return {"where": {"station": p["station"]}}
-            if "bay" in p and "well" in p:
-                return {"where": {"bay": int(p["bay"]), "well": p["well"]}}
-            raise CoreRejected(
-                f"{action} needs `where`, `station`, or a `bay` and a `well`"
-            )
-        if action == "heat":
-            if "celsius" not in p:
-                raise CoreRejected("heat needs `celsius`")
-            return {"celsius": p["celsius"]}
-        return {}

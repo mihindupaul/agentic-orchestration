@@ -1,6 +1,7 @@
-"""The controller service: the one owner of the hardware, running one labware operation at a time.
+"""The controller service: the one owner of the hardware, running one operation at a time, for any cell.
 
-It adds what a shared instrument needs on top of `operations.py`:
+The operations themselves are the cell's (`cells/<cell>/operations.py`, each declared with `@operation`); this
+service runs them and adds what shared hardware needs:
   - one operation at a time per piece of hardware (arm, code reader, balance, heater): a request for hardware
     that is busy is refused, not queued, while the others carry on (the heater can be read while the arm
     moves);
@@ -15,10 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import time
 
-from .deck import Deck
+from . import cell
+from .capabilities import RACK_MAP, Cell, reflect
 from .devices import Devices
 from .errors import (
     ArmFault,
@@ -32,45 +33,29 @@ from .errors import (
 )
 from .operations import Workcell
 
-# Which piece of hardware each operation occupies (None: a read that needs nothing exclusive).
-RESOURCE = {
-    "home": "arm",
-    "pick": "arm",
-    "place": "arm",
-    "scan": "scanner",
-    "weigh": "balance",
-    "tare": "balance",
-    "heat": "heater",
-    "temperature": "heater",
-    "heater_off": "heater",
-    "rack_map": None,
-}
-OPERATIONS = tuple(RESOURCE)
-
-
-def where_words(where) -> list:
-    """Accept '3 A1', ['3', 'A1'], {'bay': 3, 'well': 'A1'} or {'station': 'scanner'}."""
-    if isinstance(where, dict):
-        if "station" in where:
-            return [str(where["station"])]
-        if "bay" in where and "well" in where:
-            return [str(where["bay"]), str(where["well"])]
-        raise InvalidRequest(f"cannot read a place from {where!r}")
-    if isinstance(where, (list, tuple)):
-        return [str(w) for w in where]
-    if isinstance(where, str) and where.strip():
-        return where.split()
-    raise InvalidRequest('missing \'where\', e.g. "3 A1" or "scanner"')
-
 
 class Controller:
-    def __init__(self, host: str, ports: dict | None = None, deck: Deck | None = None):
-        self.deck = deck or Deck.load()
-        self.dev = Devices(host, ports)
-        self.cell = Workcell(self.dev, self.deck)
+    def __init__(self, host: str, ports: dict | None = None, cell: Cell | None = None):
+        """The controller for `cell` (default: `cells.DEFAULT`), its devices at `host`; `ports` overrides the cell's
+        port numbers (tests run the simulator on free ports)."""
+        from .cells import DEFAULT
+
+        self.declaration = (
+            cell or DEFAULT
+        )  # the cell, as its folder under cells/ declares it
+        self.model = reflect(
+            self.declaration
+        )  # the operations as its devices take them
+        self.deck = self.declaration.deck
+        self.dev = Devices(host, ports, cell=self.declaration)
+        self.cell = Workcell(
+            self.dev, self.deck
+        )  # the labware operations on its devices
         self.arm, self.admin = self.dev.arm, self.dev.admin
         self.fault: str | None = None
-        self._locks = {name: asyncio.Lock() for name in set(RESOURCE.values()) if name}
+        # one lock per piece of hardware an operation declares it occupies (None: a lookup that needs nothing)
+        uses = {op.uses for op in self.model.operations.values()}
+        self._locks = {name: asyncio.Lock() for name in uses if name}
         self._events: list = []
 
     # ------------------------------------------------------------------ lifecycle
@@ -98,34 +83,64 @@ class Controller:
             "at": self.cell.at.name if self.cell.at else None,
             "bays": sorted(self.deck.bays),
             "stations": sorted(self.deck.stations),
-            "operations": list(OPERATIONS),
+            "operations": list(self.model.operations),
         }
 
     def events(self, n: int = 50) -> list:
         return self._events[-n:]
 
+    def describe(self) -> dict:
+        """What the cell is and what it can do, in words for a planner (cell.py): served over MCP."""
+        return cell.describe(self.declaration)
+
+    def capabilities(self) -> dict:
+        """The same as data: the deck, the devices and the operations as declared (capabilities.py)."""
+        return cell.capabilities(self.declaration)
+
+    def configuration(self) -> dict:
+        """Everything the cell declares and how it is reached now, for a person verifying the configuration
+        (cell.py): served over MCP and REST."""
+        return cell.configuration(
+            self.declaration,
+            {
+                "connected": True,
+                "host": self.dev.host,
+                "ports": dict(self.dev.ports),
+                "fault": self.fault,
+                "arm_at": self.cell.at.name if self.cell.at else None,
+            },
+        )
+
+    async def rack_map(self, bay: int) -> dict:
+        """Which wells of a bay hold vials: the cell's `rack_map` operation (`capabilities.RACK_MAP`), for a cell
+        that can tell. OperationError for a cell that declares none."""
+        if RACK_MAP not in self.model.operations:
+            raise OperationError(
+                f"the cell {self.declaration.name} cannot tell which wells hold vials (it declares no "
+                f"{RACK_MAP!r} operation)"
+            )
+        return await self.run(RACK_MAP, bay=bay)
+
     # ------------------------------------------------------------------ operations
     async def run(self, op: str, **args) -> dict:
         """Run one operation and return its result. Raises ControllerBusy / ControllerFault (nothing
         happened), InvalidRequest (can never work as asked) or the operation's own error."""
-        if op not in OPERATIONS:
+        declared = self.model.operations.get(op)
+        if declared is None:
             raise InvalidRequest(
-                f"unknown operation {op!r} (have {', '.join(OPERATIONS)})"
+                f"unknown operation {op!r} (have {', '.join(self.model.operations)})"
             )
         if self.fault:
             raise ControllerFault(f"faulted: {self.fault}; clear_fault first")
-        resource = RESOURCE[op]
+        resource = declared.uses
         lock = self._locks.get(resource)
         if lock is not None and lock.locked():
             raise ControllerBusy(f"the {resource} is busy with another operation")
-        fn = getattr(self, f"_op_{op}")
-        try:
-            inspect.signature(fn).bind(**args)
-        except TypeError as exc:
-            raise InvalidRequest(f"{op}: {exc}")
+        fn = self.declaration.operation(op)  # the cell's (cells/<cell>/operations.py)
+        args = declared.check(args)  # as declared: names, types, ranges
         async with lock or contextlib.nullcontext():
             try:
-                result = await fn(**args)
+                result = await fn(self.cell, **args)
             except ValueError as exc:  # bad address, bad well name
                 raise InvalidRequest(str(exc))
             except (ArmFault, DeviceTimeout, VialLost) as exc:
@@ -139,65 +154,6 @@ class Controller:
                 raise
             self._log(op, args=args, result=result)
             return result
-
-    async def _op_home(self) -> dict:
-        await self.cell.go("home")
-        return {"at": "home"}
-
-    async def _op_pick(self, where) -> dict:
-        return {"at": (await self.cell.pick(where_words(where))).name}
-
-    async def _op_place(self, where) -> dict:
-        t = await self.cell.place(where_words(where))
-        return {"at": t.name, "holding": t.docks}
-
-    async def _op_scan(self) -> dict:
-        return {"code": await self.cell.scan()}
-
-    async def _op_weigh(self) -> dict:
-        return {"grams": await self.cell.weigh()}
-
-    async def _op_tare(self) -> dict:
-        await self.cell.tare()
-        return {}
-
-    async def _op_heat(self, celsius: float) -> dict:
-        """Start heating; does not wait. Whether and how long to wait is up to the workflow."""
-        try:
-            celsius = float(celsius)
-        except (TypeError, ValueError):
-            raise InvalidRequest(f"heat: {celsius!r} is not a temperature")
-        try:
-            return await self.cell.heat(celsius)
-        except DeviceError as exc:
-            if exc.code == "RANGE":
-                raise InvalidRequest(
-                    f"heat: {celsius:g} C is outside the heater's range"
-                )
-            if exc.code == "NO_VIAL":
-                raise OperationError("heat: no vial in the heater")
-            raise
-
-    async def _op_temperature(self) -> dict:
-        return await self.cell.temperature()
-
-    async def _op_heater_off(self) -> dict:
-        await self.cell.heater_off()
-        return {}
-
-    async def _op_rack_map(self, bay: int) -> dict:
-        """Which wells of a bay hold tubes. Only the simulator can answer; real hardware would need a
-        rack scan, so callers must cope with this being unavailable."""
-        if self.admin is None:
-            raise OperationError("no tube map available on this hardware")
-        self.deck.bay(int(bay))
-        r = await self.admin.call(cmd="rack_map", slot=int(bay))
-        return {
-            "bay": int(bay),
-            "present": r["present"],
-            "barcode": r["barcode"],
-            "occupied": r["occupied"],
-        }
 
     # ------------------------------------------------------------------ operator actions
     async def emergency_stop(self) -> None:

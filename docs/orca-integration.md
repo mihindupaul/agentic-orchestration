@@ -12,14 +12,23 @@ it lands. Orca and cheshire-drivers are source-available under SSPL-1.0. This re
 does not include their code.
 
 ## How the workcell appears in Orca
-`src/agent/scheduler/cell.py` describes the hardware the way Orca expects:
-- `CellArm`: an Orca transporter (`ITransporterDriver`). Orca reserves it only while it moves a vial; a pick or
-  place at a taught position becomes a controller pick or place (`bay3_C1` -> `3 C1`, `code_reader` -> `scanner`).
-  Teachpoints come from the controller's deck file. Arm controls the cell does not offer (raw coordinates,
-  single-axis moves) are refused.
-- `CodeReader`, `Balance`, `Heater`: separate Orca devices, each with its own controller connection, and each
-  driver offers only its own instrument's operations.
-- Rack wells are Orca positions (plate pads), and every vial is labware with its own thread.
+`src/agent/scheduler/cell.py` presents the hardware the way Orca expects, built from what the controller
+declares rather than written for this cell. The **driver layer** (`DriverLayer`) is built once, when the
+connection to the controller is made, from its declaration alone (the `capabilities` command: devices, their
+operations with parameters and limits, stations and bays). No plan and no model has a part in it: the same
+declaration always gives the same layer, and a plan can only use what it offers.
+- `CellArm`: an Orca transporter (`ITransporterDriver`) around the declared arm, which must offer pick, place and
+  home. Orca reserves it only while it moves a vial; a pick or place at a taught position becomes a controller
+  pick or place (`bay3_C1` -> `3 C1`, `scanner` -> the scanner's station). Station teachpoints come from the
+  declared station positions. Arm controls the cell does not offer (raw coordinates, single-axis moves) are
+  refused.
+- `Instrument`: one Orca device per declared instrument (scanner, balance, heater), each with its own controller
+  connection. Its `InstrumentDriver` offers exactly that instrument's declared operations and checks a request
+  against the declaration (the controller's own `Param` checks) before the controller is asked.
+- Rack wells are Orca positions (plate pads) that each plan adds, and every vial is labware with its own thread.
+  Only the bays belong to the cell; the rack standing in a bay is labware (`controller/labware.py`, one rack size
+  for now, published in the capability model), so its wells are placed per plan from the validator's report,
+  never by the driver layer.
 - The controller locks per piece of hardware, and every station is a set-down well, so a vial can sit in the
   heater while the arm and the other instruments serve other vials.
 
@@ -27,11 +36,14 @@ Every driver call goes through the Orca-free `CellCore` (`core.py`) to the contr
 the outcome becomes the driver error Orca acts on: busy or faulted -> `DriverRefusedError`; a request that can
 never work -> `DriverRejectedError`; a lost vial or arm fault -> `DriverError`; a lost reply ->
 `DriverOutcomeUnknownError`. Results a workflow can branch on (no-read, heater not yet stable) come back as
-data. `SimStationDriver` is the in-memory stand-in Orca uses in `PURE_SIM` runs.
+data. `SimInstrumentDriver` is the in-memory stand-in Orca uses in `PURE_SIM` runs: each operation answers with
+the example result the controller declares for it.
 
 ## Running Orca in-process
-The planning agent's compiler (`src/agent/compiler.py`) builds an Orca topology and workflow from each plan:
-the rack wells the plan uses, the arm and the three instruments, one thread per vial. `runtime.py` embeds Orca
+The planning agent's compiler (`src/agent/compiler.py`) builds an Orca topology and workflow from each plan on
+the driver layer: the layer's arm and instruments (used, never created), the rack wells the plan uses, and one
+thread per vial. A step runs at the instrument that offers its operation; a plan that needs an operation no
+instrument offers does not compile. `runtime.py` embeds Orca
 in the agent's process: it starts a `SystemRuntime` on the built system and submits the workflow live. The
 drivers are ordinary objects in that process, so no Orca daemon or device gateway is involved (the Orca CLI's
 live mode expects devices to connect to its daemon over Orca's own WebSocket protocol).
@@ -41,7 +53,7 @@ Every vial thread starts with `MANUAL_PLACE`: in a live run it waits until its v
 remedy).
 
 Orca builds a route between every pair of positions the arm can reach, so build time grows with the square of the
-positions; the compiler teaches only the wells a plan uses (`layout()` in `cell.py`). The tests in
+positions; the compiler teaches only the wells a plan uses (`rack_positions()` in `cell.py`). The tests in
 `tests/agent/test_scheduler_cell.py` call the drivers directly, the way Orca does, so they need no build.
 
 ## Lessons

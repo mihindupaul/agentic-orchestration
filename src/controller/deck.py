@@ -1,37 +1,16 @@
 """The deck: where every bay, well and station is, in arm coordinates.
 
 This is where labware addresses ("bay 3, well A1", "scanner") become physical coordinates. The devices
-know nothing about bays or wells: the arm only takes x, y, z. The numbers live in a JSON deck file
-(`decks/workcell.json` by default); on a real cell they would be taught or calibrated and saved there.
+know nothing about bays or wells: the arm only takes x, y, z. A deck is declared in code, like the devices and
+operations (each cell declares its own: `cells/<cell>/deck.py`); on a real cell its numbers would be taught or
+calibrated.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import dataclass
-from pathlib import Path
 
-ROW_LETTERS = "ABCDEFGHIJKLMNOP"
-_WELL_RE = re.compile(r"^([A-P])(\d{1,2})$")
-DEFAULT_DECK = Path(__file__).with_name("decks") / "workcell.json"
-
-
-def well_name(row: int, col: int) -> str:
-    return f"{ROW_LETTERS[row]}{col + 1}"
-
-
-def parse_well(name: str, rows: int = 8, cols: int = 12) -> tuple:
-    """'A1' -> (row 0, col 0), checked against the rack size."""
-    m = _WELL_RE.match(str(name).strip().upper())
-    if not m:
-        raise ValueError(f"bad well name {name!r}, expected e.g. A1")
-    row, col = ROW_LETTERS.index(m.group(1)), int(m.group(2)) - 1
-    if not (0 <= row < rows and 0 <= col < cols):
-        raise ValueError(
-            f"well {name!r} is outside a {rows} x {cols} rack (A1..{well_name(rows - 1, cols - 1)})"
-        )
-    return row, col
+from .labware import RackType
 
 
 @dataclass(frozen=True)
@@ -47,57 +26,55 @@ class Target:
 
 @dataclass(frozen=True)
 class Bay:
-    centre: tuple
-    rows: int
-    cols: int
-    pitch: float
-    col_dir: tuple  # unit vector from column 1 toward column 12
-    row_dir: tuple  # unit vector from row A toward row H
+    """A fixed place on the deck for a rack: where it is and which way it faces. The rack standing there is
+    labware (`labware.py`); every bay holds the same one until a plan names its racks."""
 
-    def well_xy(self, row: int, col: int) -> tuple:
-        along = (col - (self.cols - 1) / 2) * self.pitch
-        across = (row - (self.rows - 1) / 2) * self.pitch
-        return (
-            round(
-                self.centre[0] + along * self.col_dir[0] + across * self.row_dir[0], 3
-            ),
-            round(
-                self.centre[1] + along * self.col_dir[1] + across * self.row_dir[1], 3
-            ),
-        )
+    centre: tuple
+    col_dir: tuple  # unit vector from column 1 toward the last column
+    row_dir: tuple  # unit vector from row A toward the last row
+    rack: RackType
+
+    def well_xy(self, well: str) -> tuple:
+        return self.rack.well_xy(self.centre, self.col_dir, self.row_dir, well)
+
+
+@dataclass(frozen=True)
+class Station:
+    xy: tuple
+    use: str = "set_down"  # "set_down": the vial is released there; "dock": it stays in the gripper
 
 
 class Deck:
-    def __init__(self, data: dict):
-        h = data["heights"]
-        self.name = data.get("name", "deck")
+    """Millimetres, origin at the arm base, +X operator's left, +Y toward the operator, Z up from the deck."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        safe_z: float,
+        grip_z: float,
+        dock_z: float,
+        home: tuple,
+        bays: dict,
+        stations: dict,
+    ):
+        self.name = name
         self.safe_z, self.grip_z, self.dock_z = (
-            float(h["safe_z"]),
-            float(h["grip_z"]),
-            float(h["dock_z"]),
+            float(safe_z),
+            float(grip_z),
+            float(dock_z),
         )
-        self.home = tuple(float(v) for v in data["home"])
-        types = data["rack_types"]
-        self.bays = {}
-        for key, b in data["bays"].items():
-            t = types[b["rack_type"]]
-            self.bays[int(key)] = Bay(
-                tuple(b["centre"]),
-                int(t["rows"]),
-                int(t["cols"]),
-                float(t["pitch"]),
-                tuple(b["col_dir"]),
-                tuple(b["row_dir"]),
-            )
-        self.stations = {name: tuple(s["xy"]) for name, s in data["stations"].items()}
-        self.docking = {
-            name for name, s in data["stations"].items() if s.get("use") == "dock"
-        }
+        self.home = tuple(float(v) for v in home)
+        self.bays = {int(n): b for n, b in bays.items()}  # number -> Bay
+        self.stations = {name: tuple(s.xy) for name, s in stations.items()}
+        self.docking = {name for name, s in stations.items() if s.use == "dock"}
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "Deck":
-        with open(path or DEFAULT_DECK) as f:
-            return cls(json.load(f))
+    def default(cls) -> "Deck":
+        """The deck of the cell this controller runs (`cells.DEFAULT`)."""
+        from .cells import DEFAULT
+
+        return DEFAULT.deck
 
     # ----------------------------------------------------------- addressing
     def bay(self, number: int) -> Bay:
@@ -108,17 +85,14 @@ class Deck:
         return self.bays[number]
 
     def well_xy(self, bay: int, well: str) -> tuple:
-        b = self.bay(bay)
-        return b.well_xy(*parse_well(well, b.rows, b.cols))
+        return self.bay(bay).well_xy(well)
 
     def wells(self, bay: int) -> list:
-        """Every well of a bay, column by column (the order a rack is usually worked through)."""
-        b = self.bay(bay)
-        return [well_name(r, c) for c in range(b.cols) for r in range(b.rows)]
+        """Every well of the rack in a bay, column by column (the order a rack is usually worked through)."""
+        return self.bay(bay).rack.wells()
 
     def check_well(self, bay: int, well: str) -> str:
-        b = self.bay(bay)
-        parse_well(well, b.rows, b.cols)
+        self.bay(bay).rack.parse(well)
         return well.strip().upper()
 
     def well(self, bay: int, well: str) -> Target:

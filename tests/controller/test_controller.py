@@ -9,6 +9,7 @@ from controller import (
     Controller,
     ControllerBusy,
     ControllerFault,
+    DeviceError,
     GripperEmpty,
     InvalidRequest,
     OperationError,
@@ -57,15 +58,12 @@ def test_operations_by_name():
         assert await ctl.run("scan") == {"code": "RACK001-A1"}
         await ctl.run("pick", where="scanner")
         await ctl.run("place", where="heater")
-        assert (await ctl.run("heat", celsius=40))["target"] == 40.0
-        assert (await ctl.run("temperature"))["state"] == "HEATING"
-        await sim.clock.sleep(60)
-        assert await ctl.run("temperature") == {
-            "celsius": 40.0,
-            "target": 40.0,
-            "state": "STABLE",
-            "stable": True,
-        }
+        reached = await ctl.run(
+            "heat", celsius=40
+        )  # returns on the heater's completion
+        assert reached["target"] == 40.0 and abs(reached["celsius"] - 40) <= 0.5
+        reading = await ctl.run("temperature")
+        assert reading["target"] == 40.0 and reading["state"] == "STABLE"
         assert await ctl.run("heater_off") == {}
         assert (await ctl.run("temperature"))["target"] is None
         await ctl.run("pick", where="heater")
@@ -128,22 +126,43 @@ def test_arm_fault_latches_until_cleared():
     with_ctl(go)
 
 
+def test_a_heater_that_never_reaches_its_target_fails_the_heat_without_a_fault():
+    async def go(sim, ctl):
+        await ctl.run("pick", where="1 A1")
+        await ctl.run("place", where="heater")
+        sim.admin({"cmd": "inject", "fault": "heater_timeout"})
+        with pytest.raises(DeviceError, match="did not reach 60 C"):
+            await ctl.run("heat", celsius=60)
+        assert not ctl.fault  # the vial is safe in the well: nothing to clear
+        assert (await ctl.run("temperature"))["state"] == "HEATING"
+        assert (await ctl.run("heat", celsius=60))["target"] == 60.0  # one-shot
+
+    with_ctl(go)
+
+
 @pytest.mark.parametrize(
-    "op, args",
+    "op, args, message",
     [
-        ("dance", {}),
-        ("pick", {"where": "9 A1"}),
-        ("pick", {"where": "1 Z9"}),
-        ("pick", {}),
-        ("heat", {"celsius": 60, "colour": "red"}),
-        ("heat", {"celsius": "warm"}),
+        ("dance", {}, "unknown operation"),
+        ("pick", {"where": "9 A1"}, "no bay 9"),
+        ("pick", {"where": "1 Z9"}, "bad well name 'Z9'"),
+        ("pick", {}, "missing where"),
+        ("heat", {"celsius": 60, "colour": "red"}, "unexpected colour"),
+        ("heat", {"celsius": "warm"}, "must be a number"),
+        (
+            "heat",
+            {"celsius": 150},
+            "celsius 150 is above 100 C",
+        ),  # the heater's declared range
     ],
 )
-def test_invalid_requests(op, args):
+def test_invalid_requests(op, args, message):
+    """Checked against the declaration before any device is asked: nothing moves, nothing heats, no fault."""
+
     async def go(sim, ctl):
-        with pytest.raises(InvalidRequest):
+        with pytest.raises(InvalidRequest, match=message):
             await ctl.run(op, **args)
-        assert not ctl.fault
+        assert not ctl.fault and sim.heater.target is None
 
     with_ctl(go)
 
@@ -170,11 +189,9 @@ def test_heater_errors_are_requests_not_faults():
     async def go(sim, ctl):
         with pytest.raises(OperationError):
             await ctl.run("heat", celsius=60)  # nothing docked in the heater
+        assert not ctl.fault
         await ctl.run("pick", where="1 A1")
         await ctl.run("place", where="heater")
-        with pytest.raises(InvalidRequest):
-            await ctl.run("heat", celsius=150)  # outside the heater's range
-        assert not ctl.fault
         assert (await ctl.run("heat", celsius=30))["target"] == 30.0
 
     with_ctl(go)

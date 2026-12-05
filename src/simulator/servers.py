@@ -2,7 +2,10 @@
 
 Arm      : DOBOT-style `Name(args)` commands, replies `ErrorID,{values},Name(args);`
            on the dashboard (29999) and motion (30003) ports, JSON-lines feedback on 30004.
-Balance, scanner, heater : one ASCII line in, one line out.
+Balance, scanner, heater : accept-then-complete ASCII lines. A request `<id>,<command>` is answered
+           `<id>,ACK` at once and `<id>,<reply>` when the command finishes (no device finishes at once). Each
+           command runs on its own, so a connection can have several in flight and completions may come
+           back in any order; the id says which request a line belongs to.
 Admin    : JSON lines, for the test harness (load racks, inject faults, read state).
 """
 
@@ -114,18 +117,44 @@ async def serve_feedback(sim, host: str, port: int, period_s: float = 0.1):
     return await asyncio.start_server(handler, host, port)
 
 
-async def serve_lines(handle, host: str, port: int):
+async def serve_instrument(handle, host: str, port: int):
+    """An instrument's port: `<id>,<command>` -> `<id>,ACK` at once, then `<id>,<reply>` from `handle` when the
+    command finishes. A line without an id is answered `ERR,NO_ID`. Commands still running when the client
+    disconnects are cancelled (the instrument itself keeps whatever state they set, e.g. a heater setpoint)."""
+
     async def handler(reader, writer):
+        lock, running = asyncio.Lock(), set()
+
+        async def send(text: str) -> None:
+            async with lock:  # one whole line at a time
+                writer.write((text + "\n").encode())
+                await writer.drain()
+
+        async def complete(rid: str, command: str) -> None:
+            reply = await handle(command)
+            try:
+                await send(f"{rid},{reply}")
+            except (ConnectionError, OSError):
+                pass
+
         try:
             while line := await reader.readline():
                 text = line.decode(errors="ignore").strip()
                 if not text:
                     continue
-                writer.write((await handle(text) + "\n").encode())
-                await writer.drain()
+                rid, _, command = text.partition(",")
+                if not rid.isdigit() or not command:
+                    await send("ERR,NO_ID")
+                    continue
+                await send(f"{rid},ACK")
+                task = asyncio.ensure_future(complete(rid, command))
+                running.add(task)
+                task.add_done_callback(running.discard)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
+            for task in running:
+                task.cancel()
             writer.close()
 
     return await asyncio.start_server(handler, host, port)

@@ -3,10 +3,13 @@
 Request:  {"id": 1, "cmd": "pick", "where": "3 A1"}      Reply: {"id": 1, "ok": true, "at": "bay 3 A1"}
 Error:    {"id": 1, "ok": false, "type": "ControllerBusy", "error": "..."}
 
-Operations (one at a time): home, pick {where}, place {where}, scan, weigh, tare, heat {celsius},
-temperature, heater_off, rack_map {bay}. `heat` starts heating and returns at once; poll `temperature`.
+Operations: whatever the cell declares (`cells/<cell>/operations.py`; `capabilities` lists them with their
+parameters), each taking its parameters as fields, one at a time per piece of hardware. For simulator01:
+home, pick {where}, place {where}, scan, weigh, tare, heat {celsius}, temperature, heater_off, rack_map {bay};
 `where` is "3 A1", "scanner", or {"bay": 3, "well": "A1"} / {"station": "scanner"}.
-Service commands: ping, status, events {n}, clear_fault, emergency_stop.
+Service commands: ping, status, describe (the cell in words, as the MCP endpoint publishes it), capabilities
+(the same as data: deck, devices, operations with their parameters), configuration (everything declared and how
+the devices are reached, for a person verifying the cell), events {n}, clear_fault, emergency_stop.
 """
 
 from __future__ import annotations
@@ -14,8 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from .controller import OPERATIONS, Controller
-from .errors import ControllerError
+from .controller import Controller
+from .errors import ControllerError, InvalidRequest
 
 
 async def handle(ctl: Controller, req: dict) -> dict:
@@ -24,7 +27,13 @@ async def handle(ctl: Controller, req: dict) -> dict:
         return {}
     if cmd == "status":
         return {"status": ctl.status()}
-    if cmd in OPERATIONS:
+    if cmd == "describe":
+        return {"cell": ctl.describe()}
+    if cmd == "configuration":
+        return {"configuration": ctl.configuration()}
+    if cmd == "capabilities":
+        return {"capabilities": ctl.capabilities()}
+    if cmd in ctl.model.operations:  # the cell's operations
         return await ctl.run(
             cmd, **{k: v for k, v in req.items() if k not in ("id", "cmd")}
         )
@@ -36,7 +45,9 @@ async def handle(ctl: Controller, req: dict) -> dict:
         return {}
     if cmd == "events":
         return {"events": ctl.events(int(req.get("n", 50)))}
-    raise ControllerError(f"unknown command {cmd!r}")
+    raise InvalidRequest(
+        f"unknown command {cmd!r}"
+    )  # a bad request, not a cell problem
 
 
 async def serve(

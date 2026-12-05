@@ -1,8 +1,8 @@
 """Interactive command line for the workcell: plain commands, plus raw access to every device.
 
 The devices only understand coordinates and simple commands. Names like "bay 3 A1" or "scanner" are
-turned into coordinates by the controller layer on this machine (`deck.py`, `operations.py`), using the deck file
-`decks/workcell.json`. The shell talks to the devices directly, not through the controller service: stop
+turned into coordinates by the controller layer on this machine (`deck.py`, `operations.py`), using the deck
+declared by the cell (`cells/simulator01/deck.py`). The shell talks to the devices directly, not through the controller service: stop
 `make ctl` first, so only one of them drives the hardware.
 
     python -m controller.cli --host 192.168.64.4                 (or: make cli SIM_HOST=192.168.64.4)
@@ -22,7 +22,6 @@ import shlex
 import sys
 import time
 
-from .deck import Deck
 from .errors import ControllerError
 from .operations import Workcell
 
@@ -176,17 +175,17 @@ class WorkcellShell(cmd.Cmd):
     # ------------------------------------------------------------ instruments
     def do_scan(self, _):
         """scan                Read the 2D code of the vial in the code reader."""
-        code = self.do(self.cell.scan())
+        code = self.do(self.cell.run("scan"))["code"]
         self.say(f"code: {code}" if code else "scan failed: no read")
 
     def do_heat(self, arg):
-        """heat <C>            Start heating the heater well (25-100 C). Returns at once; check with `temp`."""
-        r = self.do(self.cell.heat(float(arg)))
-        self.say(f"heating to {r['target']:g} C, now {r['celsius']:.1f} C")
+        """heat <C>            Heat the heater well (25-100 C); returns when the heater reports it stable there."""
+        r = self.do(self.cell.run("heat", celsius=float(arg)))
+        self.say(f"reached {r['target']:g} C (now {r['celsius']:.1f} C)")
 
     def do_temp(self, _):
         """temp                Heater temperature, target and state (OFF, HEATING or STABLE)."""
-        r = self.do(self.cell.temperature())
+        r = self.do(self.cell.run("temperature"))
         target = "off" if r["target"] is None else f"target {r['target']:g} C"
         self.say(f"heater {r['celsius']:.1f} C, {target}, {r['state']}")
 
@@ -194,23 +193,24 @@ class WorkcellShell(cmd.Cmd):
         """heater off          Switch the heater off; the well cools back toward room temperature."""
         if arg.strip().lower() != "off":
             raise ValueError("usage: heater off")
-        self.do(self.cell.heater_off())
+        self.do(self.cell.run("heater_off"))
         self.say("heater off")
 
     def do_weigh(self, _):
         """weigh               Wait for a stable reading and print it."""
-        self.say(f"weight: {self.do(self.cell.weigh()):.5f} g")
+        grams = self.do(self.cell.run("weigh"))["grams"]
+        self.say(f"weight: {grams:.5f} g")
 
     def do_tare(self, _):
         """tare                Zero the balance."""
-        self.do(self.cell.tare())
+        self.do(self.cell.run("tare"))
         self.say("balance tared")
 
     def do_status(self, _):
         """status              Arm mode, pose and gripper, plus each instrument's state."""
         arm, dev = self.cell.arm, self.cell.dev
         for coro in (
-            arm.mode(),
+            arm.status(),
             arm.pose(),
             arm.holding(),
             dev.scanner.status(),
@@ -307,9 +307,6 @@ def main() -> None:
         "--host", default="127.0.0.1", help="simulator address, e.g. the ROS2 VM"
     )
     ap.add_argument(
-        "--deck", help="deck file (default: src/controller/decks/workcell.json)"
-    )
-    ap.add_argument(
         "-c", dest="commands", help="semicolon-separated commands to run, then exit"
     )
     ap.add_argument(
@@ -318,9 +315,7 @@ def main() -> None:
     args = ap.parse_args()
 
     loop = asyncio.new_event_loop()
-    cell = loop.run_until_complete(
-        Workcell.connect(args.host, deck=Deck.load(args.deck), trace=echo)
-    )
+    cell = loop.run_until_complete(Workcell.connect(args.host, trace=echo))
     shell = WorkcellShell(cell, loop)
     try:
         if args.commands:

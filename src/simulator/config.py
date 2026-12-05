@@ -41,6 +41,9 @@ class HeaterSpec:
         5.0  # fault heater_timeout: plateaus this far below the target
     )
     overshoot_c: float = 8.0  # fault heater_overshoot: peaks this far above the target
+    reach_timeout_s: float = (
+        180.0  # HEAT replies ERR,TIMEOUT if not stable at the target by then
+    )
 
 
 @dataclass
