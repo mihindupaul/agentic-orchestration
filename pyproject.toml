@@ -13,7 +13,13 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 # the controller's MCP endpoint (make ctl serves it on :8710): FastAPI, uvicorn and the official MCP SDK
-controller = ["fastapi>=0.110", "uvicorn>=0.29", "mcp>=1.9"]
+# PyLabRobot at the commit Orca's driver layer (cheshire-drivers 1.2.0) pins, so the controller and Orca share one
+controller = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "mcp>=1.9",
+    "pylabrobot @ git+https://github.com/Cheshire-Labs/pylabrobot.git@c674fa1e575332436160c4ff6592226611363da6",
+]
 # Orca and its driver layer are installed from the Cheshire Labs repositories, see docs/orca-integration.md
 orca = []
 # the planning agent (src/agent): Pydantic AI (Claude, Gemini or local Ollama models) and Pydantic for the workflow spec
