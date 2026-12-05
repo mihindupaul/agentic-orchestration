@@ -56,15 +56,20 @@ def summarise(model: Capabilities) -> dict:
     return {
         "rack_bays": {
             "bays": sorted(racks),
-            "racks": {
+            "which_rack": "the cell cannot see what stands in its bays: the person says which rack type stands in a "
+            "bay and which wells hold vials",
+            "rack_types": {
                 rack.name: {
-                    "in_bays": sorted(b for b, r in racks.items() if r == rack),
                     "rows": rack.row_letters,
                     "columns": f"1-{rack.cols}",
-                    "wells": rack.rows * rack.cols,
+                    "wells": rack.size,
+                    "vial": f"{rack.vial.name}, {rack.vial.diameter:g} x {rack.vial.length:g} mm",
                 }
-                for rack in dict.fromkeys(racks.values())
+                for rack in model.rack_types().values()
             },
+        },
+        "stations_take_vials_up_to_mm": {
+            name: s["max_vial_diameter"] for name, s in model.deck["stations"].items()
         },
         "arm": f"{arm.description}; the scheduler does the moves",
         "instruments": {
@@ -178,14 +183,12 @@ def configuration(cell: Cell | None = None, connection: dict | None = None) -> d
 
 
 class DemoCell:
-    """A cell's demo deck (`cell.demo_racks`, or the `racks` given: {bay: wells}, None for a full rack), fixed, with
-    no hardware behind it: what the MCP endpoint serves for trying the planning agent without `make ctl`, and for
-    tests."""
+    """A cell's declaration with no hardware behind it: what the MCP endpoint serves for trying the planning agent
+    without `make ctl`, and for tests."""
 
-    def __init__(self, racks: dict | None = None, cell: Cell | None = None):
+    def __init__(self, cell: Cell | None = None):
         self.cell = _cell(cell)
         self.deck = self.cell.deck
-        self.racks = racks if racks is not None else dict(self.cell.demo_racks)
 
     def describe(self) -> dict:
         return describe(self.cell)
@@ -198,23 +201,6 @@ class DemoCell:
             self.cell,
             {
                 "connected": False,
-                "note": "the demo deck: the declaration with a fixed deck, no hardware behind it",
+                "note": "the declaration alone, no hardware behind it",
             },
         )
-
-    async def rack_map(self, bay: int) -> dict:
-        return self.rack(bay)
-
-    def rack(self, bay: int) -> dict:
-        self.deck.bay(bay)  # ValueError for a bay the deck does not have
-        if bay not in self.racks:
-            return {"bay": bay, "present": False, "barcode": None, "occupied": []}
-        wells = self.racks[bay]
-        if wells is None:  # a full rack
-            wells = self.deck.wells(bay)
-        return {
-            "bay": bay,
-            "present": True,
-            "barcode": f"DEMO-{bay}",
-            "occupied": sorted(wells),
-        }

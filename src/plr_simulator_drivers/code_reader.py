@@ -1,6 +1,6 @@
 """The simulated workcell's code reader: one plain driver class on its accept-then-complete line protocol.
 
-    TRIG    read the 2D code on the bottom of the vial in the well   -> OK,<code> | NOREAD
+    TRIG    read the barcode on the label of the vial in the well     -> OK,<code> | NOREAD
     STATUS  the reader's state                                       -> OK,...
 
 A no-read is a result (None), as in PyLabRobot's own barcode-scanner drivers: a code that does not read is
@@ -51,7 +51,11 @@ class WorkcellCodeReader:
             return None
         if r.startswith("OK,"):
             logger.info("%s: read %s", self.name, r[3:])
-            return Barcode(data=r[3:], symbology="2D", position_on_resource="bottom")
+            return Barcode(
+                data=r[3:],
+                symbology="Code 128 (Subset B and C)",
+                position_on_resource="front",
+            )
         logger.error("%s: reading answered %r", self.name, r)
         raise SimulatorDeviceError(f"scanner: {r}", r.split(",")[-1])
 

@@ -41,8 +41,9 @@ def _request(words: list) -> dict:
         return {"cmd": op, "where": " ".join(rest)}
     if op == "heat":
         return {"cmd": op, "celsius": float(rest[0])}
-    if op == "rack_map":
-        return {"cmd": op, "bay": int(rest[0])}
+    if op == "set_rack":  # set_rack 4 sbs24   (none: no rack)
+        kind = rest[1] if len(rest) > 1 and rest[1].lower() != "none" else None
+        return {"cmd": op, "bay": int(rest[0]), "rack_type": kind}
     return {"cmd": op}
 
 

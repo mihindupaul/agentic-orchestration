@@ -17,67 +17,55 @@ Two steps, one page each, with a step bar on top:
             and the demo deck; the pill next to it shows whether the controller answers (checked every few
             seconds)
 
-Planning and running each happen in a QThread of their own, so the window stays responsive: the planner waits
-on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt signals.
+Planning and running each happen in a QThread of their own (workers.py), so the window stays responsive: the
+planner waits on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt
+signals. The window's other parts have files of their own: the rack dialogs (rack_dialogs.py), the plan's Details
+and job summary (plan_view.py), and the settings and connection check (settings_dialog.py).
 """
 
 from __future__ import annotations
 
-import asyncio
 import html
-import json
 import re
 import logging
-import os
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtNetwork import QTcpSocket
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
-    QFormLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from .examples import all_examples
+from .plan_view import PlanDetails, job_html
+from .rack_dialogs import RackDeckDialog, RackSetupDialog, short_wells
+from .settings_dialog import ConnectionCheck, SettingsDialog
+from .workers import LayerWorker, PlanWorker, RunWorker
 from .inventory import ControllerInventory, DemoInventory
 from .planner import (
-    KEY_ENV,
-    MODEL,
-    MODELS,
-    OLLAMA_URL,
     PROVIDER_NAMES,
     PlanningError,
-    local_models,
     needs_key,
-    plan_workflow,
     provider_of,
 )
-from .spec import Heat, WorkflowSpec
+from .spec import WorkflowSpec
 from .validator import Report, validate
 
 COLUMNS = ["Vial", "Process", "Status", "Code", "Grams", "°C", "Rules"]
@@ -92,157 +80,7 @@ FIRST_MESSAGE_HINT = (
 )
 
 
-# ------------------------------------------------------------------------------------------- workers
-class PlanWorker(QThread):
-    """Runs the planner (a blocking conversation with the model's API) off the window's thread."""
-
-    tool_call = Signal(str)
-    planned = Signal(object)
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        request: str,
-        inventory,
-        history: list | None = None,
-        model: str = MODEL,
-        api_key: str = "",
-        ollama_url: str = "",
-        mcp_url: str | None = None,
-    ):
-        super().__init__()
-        self.request, self.inventory, self.history = request, inventory, history
-        self.model, self.api_key, self.ollama_url = model, api_key, ollama_url
-        self.mcp_url = mcp_url
-
-    def run(self) -> None:
-        def show(name: str, args: dict) -> None:
-            self.tool_call.emit(f"{name}({json.dumps(args)[:90]})")
-
-        try:
-            self.planned.emit(
-                plan_workflow(
-                    self.request,
-                    self.inventory,
-                    history=self.history,
-                    model=self.model,
-                    api_key=self.api_key or None,
-                    ollama_url=self.ollama_url or None,
-                    mcp_url=self.mcp_url,
-                    on_tool_call=show,
-                )
-            )
-        except PlanningError as exc:
-            self.failed.emit(str(exc))
-        except Exception as exc:  # network, credentials, controller not reachable ...
-            provider = self.model.partition(":")[0]
-            check = (
-                "Is Ollama running, with this model pulled, at the Ollama URL under ⚙?"
-                if provider == "ollama"
-                else f"Is the {PROVIDER_NAMES.get(provider, 'model')} API key under ⚙ right?"
-            )
-            self.failed.emit(f"{type(exc).__name__}: {exc}. {check}")
-
-
-class LayerWorker(QThread):
-    """Builds the scheduler's driver layer from the controller's declaration, once a connection is made. Plain
-    initialisation of the declared cell: no plan and no model has a part in it."""
-
-    built = Signal(object, object)  # the DriverLayer, the address it was built for
-    failed = Signal(str)
-
-    def __init__(self, host: str, port: int):
-        super().__init__()
-        self.address = (host, port)
-
-    def run(self) -> None:
-        try:
-            from .scheduler.cell import DriverLayer
-            from .scheduler.core import ControllerConfig
-
-            config = ControllerConfig(
-                ctl_host=self.address[0], ctl_port=self.address[1]
-            )
-            self.built.emit(asyncio.run(DriverLayer.connect(config)), self.address)
-        except Exception as exc:  # Orca missing, a declaration the layer cannot use, the controller gone
-            self.failed.emit(str(exc))
-
-
-class RunWorker(QThread):
-    """Compiles the plan on the cell's driver layer and runs it through Orca, in an asyncio event loop of its own."""
-
-    state = Signal(str)  # building / running / finished
-    ended = Signal(str, str)  # outcome (completed / stopped / failed), detail
-
-    def __init__(self, spec: WorkflowSpec, report: Report, layer):
-        super().__init__()
-        self.spec, self.report, self.layer = spec, report, layer
-        self.plan = self.loop = self.task = self.runtime = self.execution_id = None
-        self.stopping = False
-
-    def run(self) -> None:
-        from .compiler import compile_spec, run
-
-        self.loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.loop)
-        try:
-            self.plan = compile_spec(self.spec, self.layer, self.report)
-            self.task = self.loop.create_task(
-                run(self.plan, on_state=self.state.emit, on_submitted=self._submitted)
-            )
-            self.loop.run_until_complete(self.task)
-            self.ended.emit("completed", "")
-        except asyncio.CancelledError:
-            self.ended.emit("stopped", "stopped before Orca started the run")
-        except Exception as exc:
-            self.ended.emit("stopped" if self.stopping else "failed", str(exc))
-        finally:
-            self.loop.close()
-
-    def _submitted(self, runtime, execution_id: str) -> None:
-        self.runtime, self.execution_id = runtime, execution_id
-
-    def vials_finished(self) -> int:
-        """Vials that reached their destination: Orca reports their threads as completed."""
-        if self.runner_ready():
-            try:
-                return sum(
-                    t.status == "COMPLETED"
-                    for t in self.runtime.threads.list(self.execution_id)
-                )
-            except Exception:
-                pass
-        return 0
-
-    def runner_ready(self) -> bool:
-        return self.runtime is not None and self.execution_id is not None
-
-    def orca_phase(self) -> str:
-        """Orca's own phase for this run (accepting, draining, stopping, completed, failed, aborted)."""
-        if self.runtime is None:
-            return "-"
-        try:
-            status = self.runtime.get_execution_status(self.execution_id)
-        except Exception:
-            return "-"
-        return status.status.value + (" (paused)" if status.paused else "")
-
-    def stop(self) -> None:
-        """Orca's operator stop takes two calls: the first pauses the run and arms the abort, the second
-        (confirmed) aborts it. Before Orca has started the run, the build is cancelled instead."""
-        self.stopping = True
-        if self.runtime is None:
-            if self.loop and self.task:
-                self.loop.call_soon_threadsafe(self.task.cancel)
-            return
-
-        async def stop_run():
-            await self.runtime.stop_execution(self.execution_id)
-            await self.runtime.stop_execution(self.execution_id, confirm=True)
-
-        asyncio.run_coroutine_threadsafe(stop_run(), self.loop)
-
-
+# -------------------------------------------------------------------------------------------- widgets
 class ClickableLabel(QLabel):
     """A label that acts on a click (the gear: a symbol, not a button with a frame), with a hand cursor."""
 
@@ -302,198 +140,6 @@ class StepBar(QWidget):
             )
 
 
-class SettingsDialog(QDialog):
-    """The gear's dialog: the AI model, an API key per cloud provider and where a local Ollama answers, where the
-    controller is, and whether to plan against the demo deck instead. Model, keys and the Ollama URL are kept with
-    QSettings (this user, this computer; never in the repository)."""
-
-    KEYS = {"anthropic": "anthropic_api_key", "google": "google_api_key"}
-    PLACEHOLDERS = {"anthropic": "sk-ant-...", "google": "AIza..."}
-
-    def __init__(self, store: QSettings, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.store = store
-        self.model = QComboBox(editable=True)
-        self.model.addItems(MODELS)
-        self.model.setToolTip(
-            "provider:model, e.g. anthropic:claude-sonnet-5-5, google:gemini-3.8-flash or ollama:gemma4:26b; "
-            "the models a local Ollama has are listed too"
-        )
-        self.keys = {
-            provider: QLineEdit(
-                echoMode=QLineEdit.Password, placeholderText=self.PLACEHOLDERS[provider]
-            )
-            for provider in self.KEYS
-        }
-        self.ollama_url = QLineEdit(placeholderText=OLLAMA_URL)
-        self.restore()
-        self.host = QLineEdit(os.environ.get("CONTROLLER_HOST", "127.0.0.1"))
-        self.port = QSpinBox(
-            minimum=1,
-            maximum=65535,
-            value=int(os.environ.get("CONTROLLER_PORT", "8700")),
-        )
-        self.mcp_port = QSpinBox(
-            minimum=1,
-            maximum=65535,
-            value=int(os.environ.get("CONTROLLER_MCP_PORT", "8710")),
-        )
-        self.mcp_port.setToolTip(
-            "where the controller describes the cell to the AI (MCP); make ctl serves it"
-        )
-        self.demo_deck = QCheckBox("Demo deck (plan only, no controller)")
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form = QFormLayout(self)
-        form.addRow("AI model", self.model)
-        for provider, field in self.keys.items():
-            form.addRow(f"{PROVIDER_NAMES[provider]} API key", field)
-        form.addRow("Ollama URL", self.ollama_url)
-        form.addRow("Controller host", self.host)
-        form.addRow("Controller port", self.port)
-        form.addRow("Controller MCP port", self.mcp_port)
-        form.addRow(self.demo_deck)
-        form.addRow(buttons)
-
-    def values(self) -> tuple:
-        return self.host.text().strip(), self.port.value(), self.demo_deck.isChecked()
-
-    def mcp_url(self) -> str:
-        """The controller's MCP endpoint, where the AI learns the cell."""
-        return f"http://{self.host.text().strip()}:{self.mcp_port.value()}/mcp/"
-
-    def set_values(self, host: str, port: int, demo: bool) -> None:
-        self.host.setText(host)
-        self.port.setValue(port)
-        self.demo_deck.setChecked(demo)
-
-    def saved_model(self) -> str:
-        return str(self.store.value("model", "") or MODEL)
-
-    def saved_key(self, provider: str) -> str:
-        return str(self.store.value(self.KEYS[provider], "") or "")
-
-    def saved_ollama_url(self) -> str:
-        return str(self.store.value("ollama_url", "") or OLLAMA_URL)
-
-    def list_local_models(self) -> None:
-        """Add the models the local Ollama has to the picker (asked each time the dialog opens)."""
-        known = {self.model.itemText(i) for i in range(self.model.count())}
-        current = self.model.currentText()
-        self.model.addItems(
-            [m for m in local_models(self.saved_ollama_url()) if m not in known]
-        )
-        self.model.setCurrentText(current)
-
-    def restore(self) -> None:
-        """The fields as saved (on opening, and on Cancel)."""
-        self.model.setCurrentText(self.saved_model())
-        for provider, field in self.keys.items():
-            field.setText(self.saved_key(provider))
-        url = self.saved_ollama_url()
-        self.ollama_url.setText("" if url == OLLAMA_URL else url)  # empty: the default
-
-    def save(self) -> None:
-        """Keep the model and the keys; an empty key field forgets that key."""
-        self.store.setValue("model", self.model.currentText().strip() or MODEL)
-        for provider, field in self.keys.items():
-            key = field.text().strip()
-            if key:
-                self.store.setValue(self.KEYS[provider], key)
-            else:
-                self.store.remove(self.KEYS[provider])
-        url = self.ollama_url.text().strip()
-        if url:
-            self.store.setValue("ollama_url", url)
-        else:
-            self.store.remove("ollama_url")
-        self.store.sync()
-
-    def model_name(self) -> str:
-        return self.saved_model()
-
-    def key(self, provider: str) -> str:
-        """The saved key, else the provider's environment variable (a key exported in the shell still works).
-        Empty for a provider that needs none (Ollama)."""
-        if provider not in self.KEYS:
-            return ""
-        return self.saved_key(provider) or next(
-            (os.environ[name] for name in KEY_ENV[provider] if os.environ.get(name)), ""
-        )
-
-
-class ConnectionCheck(QObject):
-    """Asks the controller for its status without blocking the window: a Qt socket, signals, a time limit.
-    Reports "connected", "fault" (it answers, with a fault latched) or "offline", and a detail for the tooltip."""
-
-    result = Signal(str, str)
-    TIMEOUT_MS = 1500
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.socket = None
-        self.timer = QTimer(
-            self, singleShot=True, interval=self.TIMEOUT_MS, timeout=self._timed_out
-        )
-
-    def check(self, host: str, port: int) -> None:
-        address = f"{host}:{port}"
-        if self.socket is not None:
-            if address == self.address:
-                return  # the last check is still waiting for its answer
-            self._drop()  # the address changed: its answer no longer matters
-        self.address = address
-        self.socket, self.buffer = QTcpSocket(self), b""
-        self.socket.connected.connect(
-            lambda: self.socket.write(b'{"id": 1, "cmd": "status"}\n')
-        )
-        self.socket.readyRead.connect(self._read)
-        self.socket.errorOccurred.connect(
-            lambda _: self._done("offline", f"no controller at {self.address}")
-        )
-        self.timer.start()
-        self.socket.connectToHost(host, port)
-
-    def _read(self) -> None:
-        self.buffer += bytes(self.socket.readAll())
-        if b"\n" not in self.buffer:
-            return
-        try:
-            reply = json.loads(self.buffer.split(b"\n", 1)[0])
-            fault = reply["status"]["fault"]
-        except (ValueError, KeyError, TypeError):
-            self._done(
-                "offline", f"{self.address} answered, but not like the controller"
-            )
-            return
-        if fault:
-            self._done(
-                "fault",
-                f"controller at {self.address}: fault: {fault} (make sim-reset clears it)",
-            )
-        else:
-            self._done("connected", f"controller at {self.address}")
-
-    def _timed_out(self) -> None:
-        self._done("offline", f"no answer from {self.address}")
-
-    def _done(self, state: str, detail: str) -> None:
-        if self.socket is None:
-            return  # already reported (an error after the answer, say)
-        self._drop()
-        self.result.emit(state, detail)
-
-    def _drop(self) -> None:
-        self.timer.stop()
-        socket, self.socket = self.socket, None
-        for signal in (socket.connected, socket.readyRead, socket.errorOccurred):
-            signal.disconnect()  # an aborted socket must not report back
-        socket.abort()
-        socket.deleteLater()
-
-
 class Feed(QObject, logging.Handler):
     """Orca's log, filtered to what an operator wants to see, as a Qt signal (safe from any thread)."""
 
@@ -519,9 +165,11 @@ class Window(QMainWindow):
         self.result = self.report = self.planner = self.runner = None
         self.demo_mcp = None  # the demo deck's MCP endpoint, once the demo deck has been planned against
         self.conversation: list = []  # the turns so far, to continue with an answer
+        self.answers: dict = {}  # what the person said in the dialogs so far in this conversation
         self.activity: list = []  # what the conversation view shows, in order: (kind, text)
         self.plans: list = []  # each confirmed plan of the conversation, in order
         self.abandoned: list = []  # planners of conversations left while the AI was working
+        self.closing = False  # the window is closing: no more dialogs
         self.rows: dict[str, int] = {}
 
         # The window walks through two steps, one page at a time, with a step bar on top:
@@ -649,7 +297,17 @@ class Window(QMainWindow):
         def centre() -> None:
             frame = dialog.frameGeometry()
             frame.moveCenter(self.frameGeometry().center())
-            dialog.move(frame.topLeft())
+            screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+            # a dialog wider or taller than the window must not hang off the screen's edge
+            x = min(
+                max(frame.left(), screen.left()),
+                max(screen.left(), screen.right() - frame.width()),
+            )
+            y = min(
+                max(frame.top(), screen.top()),
+                max(screen.top(), screen.bottom() - frame.height()),
+            )
+            dialog.move(x, y)
 
         dialog.adjustSize()
         centre()
@@ -813,6 +471,19 @@ class Window(QMainWindow):
         return self.demo_mcp.url
 
     def closeEvent(self, event) -> None:
+        """Closing the window ends its threads first: a QThread destroyed while it runs aborts the whole process.
+        A run is asked to stop (Orca aborts it); the planner, the driver-layer build and planners of left
+        conversations are only ever waiting on the network, so they are given a moment, then ended."""
+        self.closing = True  # a rack question arriving now gets no dialog
+        if self.runner is not None and self.runner.isRunning():
+            self.runner.stop()
+        workers = [self.runner, self.planner, self.layer_worker, *self.abandoned]
+        for worker in workers:
+            if worker is not None and worker.isRunning():
+                worker.wait(3000)
+                if worker.isRunning():
+                    worker.terminate()
+                    worker.wait(1000)
         if self.demo_mcp is not None:
             self.demo_mcp.stop()
         super().closeEvent(event)
@@ -836,6 +507,7 @@ class Window(QMainWindow):
         self.message.setFocus()
         self._chat_buttons(not self.planning())
         self.conversation, self.result, self.report = [], None, None
+        self.answers = {}
         self.reply.clear()
         self.activity, self.plans = [], []
         self.message.setPlaceholderText(FIRST_MESSAGE_HINT)
@@ -913,15 +585,52 @@ class Window(QMainWindow):
             text,
             self._inventory(),
             history=self.conversation,
+            answers=self.answers,
             model=model,
             api_key=key,
             ollama_url=self.settings.saved_ollama_url(),
             mcp_url=self._mcp_url(),
         )
         self.planner.tool_call.connect(self.tool_called)
+        self.planner.ask_rack.connect(self.answer_rack, Qt.BlockingQueuedConnection)
         self.planner.planned.connect(self.planned)
         self.planner.failed.connect(self.planning_failed)
         self.planner.start()
+
+    def answer_rack(self, box: dict) -> None:
+        """The AI asks about the deck: what stands in some bays (all in one dialog, a tab per bay) or which of a
+        bay's vials to work on. Show the dialog and put the person's answer into `box` (nothing when they cancel).
+        Runs on the window's thread; the planner waits."""
+        if self._from_abandoned() or self.closing:
+            return
+        choosing = box.get("purpose") == "select"
+        dialog = RackSetupDialog(box, self) if choosing else RackDeckDialog(box, self)
+        bays = [box["bay"]] if choosing else [b["bay"] for b in box["bays"]]
+        if self.show_centered(dialog) != QDialog.Accepted:
+            self.activity.append(
+                (
+                    "you",
+                    f"(no answer about bay{'s' if len(bays) > 1 else ''} {', '.join(map(str, bays))})",
+                )
+            )
+            return
+        box["answer"] = answer = dialog.answer()
+        if choosing:  # a choice, not what the rack holds
+            wells, role = answer["wells"], box.get("role") or "source"
+            shown = f": {short_wells(wells)}" if wells else ""
+            said = {
+                "source": f"work on {len(wells)} vial(s) of bay {box['bay']}{shown}",
+                "destination": f"put the vials into bay {box['bay']}{shown}",
+                "transit": f"vials may wait in bay {box['bay']}{shown}",
+            }[role]
+        else:
+            said = "; ".join(
+                f"bay {bay} holds a {a['rack_type']} rack with {len(a['wells'])} vial(s)"
+                + (f" ({short_wells(a['wells'])})" if a["wells"] else "")
+                for bay, a in answer.items()
+            )
+        self.activity.append(("you", said))
+        self._show_conversation(planning=True)
 
     def _cannot_plan(self, message: str) -> None:
         self.activity.append(("failed", message))
@@ -951,6 +660,7 @@ class Window(QMainWindow):
             result.report,
             result.conversation,
         )
+        self.answers = getattr(result, "answers", None) or self.answers
         self.activity.append(
             ("plan" if result.ready else "ai", result.reply)
         )  # "plan": a confirmed plan
@@ -1025,7 +735,7 @@ class Window(QMainWindow):
                 links = (
                     f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
                 )
-                job = f'<p style="font-size: small">{_job_html(result.spec, result.report)}</p>'
+                job = f'<p style="font-size: small">{job_html(result.spec, result.report)}</p>'
                 blocks.append(
                     _bubble(_markdown_html(text) + job + links, confirmed, right=False)
                 )
@@ -1226,92 +936,8 @@ class Window(QMainWindow):
         )
 
 
-class PlanDetails(QDialog):
-    """A plan's structure, for whoever wants to see it: processes, steps, rules, routes and transit wells."""
-
-    def __init__(self, spec: WorkflowSpec, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(f"Details: {spec.name}")
-        self.resize(560, 420)
-        self.tree = QTreeWidget(headerHidden=True)
-        self.tree.addTopLevelItem(_spec_tree(spec))
-        self.tree.expandAll()
-        buttons = QDialogButtonBox(QDialogButtonBox.Close, rejected=self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.tree)
-        layout.addWidget(buttons)
-
-
-def _spec_tree(spec: WorkflowSpec) -> QTreeWidgetItem:
-    root = QTreeWidgetItem([f"{spec.name}: {spec.summary}"])
-    for p in spec.processes:
-        where = "routes below, otherwise " if p.routes else ""
-        item = QTreeWidgetItem(
-            [
-                f"{p.id}: bay {p.source.bay} {p.source.describe()} -> {where}{p.destination.describe()}"
-            ]
-        )
-        for step in p.steps:
-            values = ", ".join(
-                f"{k} {v}" for k, v in step.model_dump(exclude={"op", "rules"}).items()
-            )
-            s = QTreeWidgetItem([f"{step.op}" + (f" ({values})" if values else "")])
-            for rule in step.rules:
-                then = (
-                    rule.then
-                    if rule.then == "skip"
-                    else rule.then.model_dump(exclude_none=True)
-                )
-                s.addChild(QTreeWidgetItem([f"if {rule.when.describe()}: {then}"]))
-            item.addChild(s)
-        for route in p.routes:
-            item.addChild(
-                QTreeWidgetItem(
-                    [f"route: if {route.when.describe()}: {route.then.describe()}"]
-                )
-            )
-        root.addChild(item)
-    if spec.transit:
-        root.addChild(
-            QTreeWidgetItem(
-                [
-                    "transit wells (one vial of each swap waits there): "
-                    + ", ".join(t.describe() for t in spec.transit)
-                ]
-            )
-        )
-    return root
-
-
-def _job_html(spec: WorkflowSpec, report: Report) -> str:
-    """The size of the job and the deck check, for the confirmed plan's reply."""
-    lines, moves, heater = [], 0, [0, 0]
-    for p in spec.processes:
-        n = len(report.vials.get(p.id, []))
-        heats = [s for s in p.steps if isinstance(s, Heat)]
-        optional = sum(1 for s in heats if any(r.then == "skip" for r in s.rules))
-        moves += n * (len(p.steps) + 1)
-        heater[0] += n * (len(heats) - optional)
-        heater[1] += n * len(heats)
-        lines.append(
-            f"{html.escape(p.id)}: {n} vials, "
-            + (f"{len(p.steps)} step(s)" if p.steps else "rack-to-rack move")
-        )
-    moves += len(report.routes)  # a vial going via a transit well moves once more
-    size = f"Job size: {sum(len(v) for v in report.vials.values())} vials, up to {moves} arm moves"
-    if heater[1]:
-        size += (
-            f", {heater[0]}"
-            + (f" to {heater[1]}" if heater[1] != heater[0] else "")
-            + " heater visits"
-        )
-    checks = (
-        "<br>".join(f"⚠ {html.escape(w)}" for w in report.warnings)
-        or "Deck check: no problems found."
-    )
-    return "<br>".join(lines) + f"<br><b>{size}</b><br>{checks}"
-
-
+# A well button: light and quiet when empty, a strong green with bold white text when it holds a vial, the same in
+# light and dark mode so a filled well is never mistaken for an empty one.
 def _mix(a: QColor, b: QColor, share: float) -> QColor:
     return QColor(
         *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))

@@ -18,6 +18,7 @@ from agent.spec import WorkflowSpec  # noqa: E402
 from agent.ui import PlanWorker as RealPlanWorker  # noqa: E402  (no_api replaces ui.PlanWorker)
 from agent.ui import Window  # noqa: E402
 from agent.validator import validate  # noqa: E402
+from deck import described  # noqa: E402
 
 
 def _store(path):
@@ -42,7 +43,7 @@ def window(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def no_api(monkeypatch):
     """Picking an example sends it: every test gets a planner that never calls the API (a test may put its own)."""
-    from agent import ui
+    from agent import settings_dialog, ui
 
     class Silent(ui.PlanWorker):
         def run(self):
@@ -50,7 +51,7 @@ def no_api(monkeypatch):
 
     monkeypatch.setattr(ui, "PlanWorker", Silent)
     monkeypatch.setattr(
-        ui, "local_models", lambda url=None: []
+        settings_dialog, "local_models", lambda url=None: []
     )  # never the local Ollama of whoever runs the tests
 
 
@@ -126,7 +127,7 @@ def test_a_confirmed_plan_shows_its_size_and_deck_check_and_its_structure_in_det
 ):
     from PySide6.QtCore import QUrl
 
-    from agent.ui import PlanDetails
+    from agent.plan_view import PlanDetails
 
     w, _ = window
     spec = WorkflowSpec.model_validate(
@@ -154,7 +155,7 @@ def test_a_confirmed_plan_shows_its_size_and_deck_check_and_its_structure_in_det
             ],
         }
     )
-    report = validate(spec, DemoInventory())
+    report = validate(described(spec), DemoInventory())
     w.new_conversation()
     w.planned(
         SimpleNamespace(
@@ -337,7 +338,7 @@ def _plan_result(ready: bool):
     return SimpleNamespace(
         spec=spec,
         ready=ready,
-        report=validate(spec, DemoInventory()),
+        report=validate(described(spec), DemoInventory()),
         reply="Planned.",
         conversation=[
             {"role": "user", "content": "r"},
@@ -535,11 +536,11 @@ def test_routes_show_in_the_plan_and_the_route_fills_in_when_decided(window):
             ],
         }
     )
-    report = validate(spec, DemoInventory())
-    from agent.ui import _spec_tree
+    report = validate(described(spec), DemoInventory())
+    from agent.plan_view import spec_tree
 
     w._fill_table(spec, report)
-    root = _spec_tree(spec)  # kept: Qt deletes an unreferenced item
+    root = spec_tree(spec)  # kept: Qt deletes an unreferenced item
     process = root.child(0)
     assert (
         process.text(0)
@@ -873,7 +874,7 @@ def test_without_the_models_key_sending_says_which_key_and_calls_nothing(
 
 
 def test_the_planner_gets_the_model_and_its_key_and_reports_tool_calls(monkeypatch):
-    from agent import ui
+    from agent import workers
 
     seen, calls = {}, []
 
@@ -886,12 +887,15 @@ def test_the_planner_gets_the_model_and_its_key_and_reports_tool_calls(monkeypat
         ollama_url=None,
         mcp_url=None,
         on_tool_call=None,
+        ask_rack=None,
+        answers=None,
     ):
         seen.update(model=model, key=api_key, mcp=mcp_url)
+        assert callable(ask_rack)  # the window can show the rack dialog
         on_tool_call("rack_inventory", {"bay": 3})
         return SimpleNamespace()
 
-    monkeypatch.setattr(ui, "plan_workflow", fake_plan)
+    monkeypatch.setattr(workers, "plan_workflow", fake_plan)
     worker = RealPlanWorker(
         "anything",
         DemoInventory(),
@@ -914,7 +918,7 @@ def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
 ):
     from PySide6.QtWidgets import QDialog
 
-    from agent import ui
+    from agent import settings_dialog
     from agent.planner import OLLAMA_URL
 
     _, app = window
@@ -922,7 +926,9 @@ def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
         monkeypatch.delenv(name, raising=False)
     asked = []
     monkeypatch.setattr(
-        ui, "local_models", lambda url=None: asked.append(url) or ["ollama:gemma4:26b"]
+        settings_dialog,
+        "local_models",
+        lambda url=None: asked.append(url) or ["ollama:gemma4:26b"],
     )
     store = _store(tmp_path / "agent.ini")
     w = Window(store)
@@ -966,8 +972,10 @@ def test_with_the_demo_deck_the_window_serves_the_cell_over_mcp_itself(window):
     try:
         url = w._mcp_url()
         assert w._mcp_url() == url  # started once, then reused
-        with urllib.request.urlopen(url.removesuffix("mcp/") + "racks/3") as reply:
-            assert json.load(reply)["count"] == 96  # the demo deck's full rack
+        with urllib.request.urlopen(url.removesuffix("mcp/") + "describe") as reply:
+            assert json.load(reply)["rack_bays"]["bays"] == list(
+                range(1, 9)
+            )  # the declared cell
     finally:
         w.demo_deck.setChecked(False)
     assert w._mcp_url() == w.settings.mcp_url() == "http://127.0.0.1:8710/mcp/"
@@ -990,3 +998,365 @@ def test_the_connection_shows_the_drivers_built_from_the_declaration(
     w.show_connection("connected", "controller answers")
     assert "drivers: arm + balance, scanner, heater" in w.connection.toolTip()
     w.layer = w.layer_address = None
+
+
+# ------------------------------------------------------------------------------- the rack dialog
+def _rack_question(**over):
+    from controller.cell import DemoCell
+
+    q = {
+        "bay": 4,
+        "question": "Which rack stands in bay 4?",
+        "rack_type": "sbs24",
+        "wells": ["A1", "b2"],
+        "rack_types": DemoCell().capabilities()["deck"]["rack_types"],
+    }
+    return {**q, **over}
+
+
+def _deck_question(*bays, question="Which racks stand in bays 4 and 6?"):
+    """What ask_rack_setup sends the window: several bays, each with the AI's guess."""
+    from controller.cell import DemoCell
+
+    return {
+        "purpose": "setup",
+        "question": question,
+        "bays": [{"bay": b, "rack_type": t, "wells": w} for b, t, w in bays],
+        "rack_types": DemoCell().capabilities()["deck"]["rack_types"],
+    }
+
+
+def test_the_rack_dialog_offers_every_rack_type_and_a_grid_of_wells(window):
+    from agent.rack_dialogs import RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(), w)
+    assert (
+        d.kind.count() == 6 and d.rack_type() == "sbs24"
+    )  # the AI's guess, preselected
+    assert len(d.buttons) == 24 and d.answer()["wells"] == ["A1", "B2"]
+    assert d.count.text() == "2 of 24 wells"
+    d.buttons["C3"].click()  # click a well: it now holds a vial
+    assert d.answer()["wells"] == ["A1", "B2", "C3"]
+    d.invert()
+    assert len(d.selected()) == 21 and "A1" not in d.selected()
+    d.select_all()
+    assert len(d.selected()) == 24 and d.count.text() == "24 of 24 wells"
+    d.select_none()
+    assert d.answer() == {"rack_type": "sbs24", "wells": []}
+    d.buttons["A6"].click()
+    d.kind.setCurrentIndex(
+        list(d.types).index("sbs96")
+    )  # another rack type: a new grid, A6 kept
+    assert len(d.buttons) == 96 and d.answer() == {
+        "rack_type": "sbs96",
+        "wells": ["A6"],
+    }
+    d.kind.setCurrentIndex(list(d.types).index("sbs6"))  # 2 x 3: A6 is not on it
+    assert len(d.buttons) == 6 and d.selected() == []
+    unknown = RackSetupDialog(_rack_question(rack_type=None, wells=None), w)
+    assert (
+        unknown.rack_type() is None and unknown.selected() == []
+    )  # nothing chosen for the person
+
+
+def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
+    window, monkeypatch
+):
+    """The AI asks from the planner's thread; the window shows the dialog on its own thread, the planner waits,
+    and gets the answer back. The person's answer shows in the conversation."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+
+    from agent import workers
+    from agent.planner import PlanningError
+
+    w, app = window
+    answers = []
+
+    def planner(request, inventory, **kw):
+        answers.append(kw["ask_rack"](_deck_question((4, "sbs24", ["A1", "b2"]))))
+        raise PlanningError("stop here")
+
+    def person(dialog):
+        dialog.panels[4].buttons["C1"].click()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(workers, "plan_workflow", planner)
+    monkeypatch.setattr(w, "show_centered", person)
+    worker = RealPlanWorker("which rack?", DemoInventory(), model="anthropic:test")
+    worker.ask_rack.connect(w.answer_rack, Qt.BlockingQueuedConnection)
+    worker.start()
+    for _ in range(500):
+        if worker.isFinished():
+            break
+        app.processEvents()
+        worker.wait(10)
+    assert answers == [{4: {"rack_type": "sbs24", "wells": ["A1", "C1", "B2"]}}]
+    assert w.activity[-1] == (
+        "you",
+        "bay 4 holds a sbs24 rack with 3 vial(s) (A1, C1, B2)",
+    )
+
+    monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Rejected)
+    box = _deck_question((4, None, None), (6, None, None))
+    w.answer_rack(box)  # the person cancels: no answer
+    assert "answer" not in box and w.activity[-1] == (
+        "you",
+        "(no answer about bays 4, 6)",
+    )
+
+
+def test_a_row_or_column_header_fills_or_empties_its_line(window):
+    from agent.rack_dialogs import WELL_STYLE, RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(wells=["A1"]), w)  # 4 x 6
+    assert set(d.headers) == {"A", "B", "C", "D", "1", "2", "3", "4", "5", "6"}
+    d.headers["C"].click()  # row C: filled
+    assert {"C1", "C2", "C3", "C4", "C5", "C6"} <= set(d.selected())
+    d.headers["C"].click()  # full already: emptied
+    assert not any(w.startswith("C") for w in d.selected())
+    d.headers["1"].click()  # column 1, with A1 already in it: filled
+    assert {"A1", "B1", "C1", "D1"} <= set(d.selected())
+    d.headers["1"].click()
+    assert d.selected() == [] and d.count.text() == "0 of 24 wells"
+    assert d.buttons["B2"].styleSheet() == WELL_STYLE and "checked" in WELL_STYLE
+
+
+def test_closing_the_window_while_the_planner_works_ends_it_first(
+    tmp_path, monkeypatch
+):
+    """A QThread destroyed while it runs aborts the process: closing waits for the planner, and ends it if it does
+    not finish (here it would wait forever on the AI), and a rack question arriving while closing gets no dialog."""
+    import threading
+
+    from agent import ui
+
+    app = QApplication.instance() or QApplication([])
+    w = Window(_store(tmp_path / "agent.ini"))
+    forever = threading.Event()
+
+    class Stuck(ui.PlanWorker):
+        def run(self):
+            forever.wait()
+
+    w.planner = Stuck("anything", DemoInventory())
+    w.planner.start()
+    shown = []
+    monkeypatch.setattr(w, "show_centered", lambda dialog: shown.append(dialog) or 0)
+    w.close()
+    assert not w.planner.isRunning()
+    box = _deck_question((4, None, None))
+    w.answer_rack(box)
+    assert shown == [] and "answer" not in box
+    logging.getLogger("orca").removeHandler(w.log_feed)
+
+
+def test_the_ais_question_heads_the_rack_dialog_and_switching_types_leaves_no_old_wells(
+    window,
+):
+    from PySide6.QtWidgets import QPushButton
+
+    from agent.rack_dialogs import QUESTION_STYLE, RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(question="How many <vials> are in bay 4?"), w)
+    assert (
+        "bay 4" in d.ask.text()
+        and "How many &lt;vials&gt; are in bay 4?" in d.ask.text()
+    )
+    assert d.ask.styleSheet() == QUESTION_STYLE
+    d.kind.setCurrentIndex(list(d.types).index("sbs96"))
+    d.kind.setCurrentIndex(list(d.types).index("sbs6"))
+    left = d.grid_box.findChildren(QPushButton)
+    assert (
+        len(left) == 6 + 2 + 3
+    )  # the 2 x 3 wells and their headers, nothing of the 96-well grid
+
+
+def test_choosing_vials_picks_only_wells_that_hold_a_vial_and_is_told_apart_from_a_setup(
+    window, monkeypatch
+):
+    """The same grid, for a choice: the rack type is fixed, empty wells are grey and cannot be picked, the
+    shortcuts and headers act on vials only, and the conversation says it is a choice, not the rack's contents."""
+    from PySide6.QtWidgets import QDialog
+
+    from agent.rack_dialogs import RackSetupDialog
+
+    w, app = window
+    vials = ["A1", "B1", "C1", "D1", "A2", "B2"]
+    q = _rack_question(
+        purpose="select",
+        wells=["A1", "C3"],
+        available=vials,
+        question="Which vials to weigh?",
+    )
+    d = RackSetupDialog(q, w)
+    assert not d.kind.isEnabled() and d.rack_type() == "sbs24"
+    assert "Choose the vials to work on in <b>bay 4</b>" in d.ask.text()
+    assert d.selected() == ["A1"]  # C3 is empty: not pickable, so not picked
+    assert not d.buttons["C3"].isEnabled() and d.count.text() == "1 of 6 vials"
+    d.select_all()
+    assert d.selected() == vials
+    d.invert()
+    assert d.selected() == []
+    d.headers["A"].click()  # row A: only its vials (A1, A2)
+    assert d.selected() == ["A1", "A2"]
+    d.headers["1"].click()  # column 1: A1-D1 hold vials
+    assert d.selected() == ["A1", "B1", "C1", "D1", "A2"]
+
+    monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
+    box = dict(q)
+    w.answer_rack(box)
+    assert box["answer"]["wells"] == ["A1"]
+    assert w.activity[-1] == ("you", "work on 1 vial(s) of bay 4: A1")
+
+
+def test_a_dialog_wider_than_the_window_stays_on_the_screen(window):
+    """Centred on a window near the screen's left edge, a wide dialog is kept inside the screen."""
+    from PySide6.QtWidgets import QDialog
+
+    w, app = window
+    screen = (w.screen() or QApplication.primaryScreen()).availableGeometry()
+    w.move(screen.left(), screen.top() + 100)
+    wide = QDialog(w)
+    wide.resize(min(1000, screen.width() - 20), 150)
+    wide.exec = lambda: 0  # do not block the test
+    w.show_centered(wide)
+    app.processEvents()
+    assert wide.frameGeometry().left() >= screen.left()
+    assert wide.frameGeometry().right() <= screen.right()
+
+
+def test_a_rack_type_nobody_named_opens_undefined_and_must_be_chosen(window):
+    """No rack type named in the conversation: the dialog opens with none chosen, no grid, and OK disabled; choosing
+    one draws its grid, enables OK and drops the placeholder. A named one opens chosen."""
+    from agent.rack_dialogs import RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(rack_type=None, wells=None), w)
+    assert d.rack_type() is None and d.buttons == {} and not d.ok.isEnabled()
+    assert d.kind.itemText(0) == "— choose the rack type —"
+    assert d.count.text() == "choose the rack type first"
+    d.kind.setCurrentIndex(d.kind.findData("sbs24"))
+    assert d.rack_type() == "sbs24" and len(d.buttons) == 24 and d.ok.isEnabled()
+    assert d.kind.findData(None) == -1  # the placeholder is gone
+    named = RackSetupDialog(_rack_question(rack_type="sbs24"), w)
+    assert (
+        named.rack_type() == "sbs24"
+        and named.ok.isEnabled()
+        and named.kind.findData(None) == -1
+    )
+
+
+def test_one_dialog_asks_about_every_bay_at_once(window, monkeypatch):
+    """Several bays in one question: one dialog, a tab per bay. A tab is ticked once its bay has a rack type; OK
+    waits for every bay; the answer and the conversation cover them all."""
+    from PySide6.QtWidgets import QDialog
+
+    from agent.rack_dialogs import RackDeckDialog
+
+    w, app = window
+    q = _deck_question((4, "sbs24", ["A1"]), (6, None, None), (8, None, None))
+    d = RackDeckDialog(q, w)
+    assert [d.tabs.tabText(i) for i in range(3)] == ["Bay 4 ✓", "Bay 6", "Bay 8"]
+    assert "bays 4, 6, 8" in d.ask.text() and "Which racks stand" in d.ask.text()
+    assert not d.ok.isEnabled()
+    d.panels[6].kind.setCurrentIndex(d.panels[6].kind.findData("sbs12"))
+    assert d.tabs.tabText(1) == "Bay 6 ✓" and not d.ok.isEnabled()  # bay 8 still open
+    d.panels[8].kind.setCurrentIndex(d.panels[8].kind.findData("sbs96"))
+    assert d.ok.isEnabled()
+    d.panels[6].select_all()
+    assert (
+        d.answer()
+        == {
+            4: {"rack_type": "sbs24", "wells": ["A1"]},
+            6: {"rack_type": "sbs12", "wells": d.panels[6].selected()},
+            8: {"rack_type": "sbs96", "wells": []},
+        }
+        and len(d.panels[6].selected()) == 12
+    )
+
+    def person(dialog):
+        assert isinstance(dialog, RackDeckDialog)
+        for bay, kind in ((6, "sbs12"), (8, "sbs96")):
+            dialog.panels[bay].kind.setCurrentIndex(
+                dialog.panels[bay].kind.findData(kind)
+            )
+        return QDialog.Accepted
+
+    monkeypatch.setattr(w, "show_centered", person)
+    box = dict(q)
+    w.answer_rack(box)
+    assert set(box["answer"]) == {4, 6, 8}
+    assert w.activity[-1] == (
+        "you",
+        "bay 4 holds a sbs24 rack with 1 vial(s) (A1); bay 6 holds a sbs12 rack with 0 vial(s); "
+        "bay 8 holds a sbs96 rack with 0 vial(s)",
+    )
+
+
+def test_destination_and_transit_wells_are_picked_in_order_and_counted(
+    window, monkeypatch
+):
+    """Destination: OK only with exactly `count` wells, kept in the order clicked, each shown next to its vial.
+    Transit: wells holding a vial or used by the plan are grey."""
+    from PySide6.QtWidgets import QDialog
+
+    from agent.rack_dialogs import RackSetupDialog
+
+    w, app = window
+    q = _rack_question(
+        purpose="select",
+        role="destination",
+        rack_type="sbs24",
+        wells=None,
+        count=2,
+        paired_with=["3 A1", "3 B1"],
+        question="Where in bay 4 do the vials go?",
+    )
+    d = RackSetupDialog(q, w)
+    assert "where the vials go" in d.windowTitle() and not d.ok.isEnabled()
+    d.buttons["D6"].click()
+    assert d.pairs.text() == "3 A1 → D6  3 B1 → ?" and not d.ok.isEnabled()
+    d.buttons["A2"].click()
+    assert d.selected() == ["D6", "A2"] and d.ok.isEnabled()  # click order
+    assert d.count.text() == "2 of 2 wells picked"
+    d.buttons["B3"].click()
+    assert not d.ok.isEnabled()  # one too many
+    d.buttons["B3"].click()
+
+    def person(dialog):
+        dialog.buttons["C2"].click()
+        dialog.buttons["A1"].click()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(w, "show_centered", person)
+    box = dict(q)
+    w.answer_rack(box)
+    assert box["answer"]["wells"] == ["C2", "A1"]
+    assert w.activity[-1] == ("you", "put the vials into bay 4: C2, A1")
+    t = RackSetupDialog(
+        _rack_question(
+            purpose="select", role="transit", wells=None, count=1, taken=["A1", "b1"]
+        ),
+        w,
+    )
+    assert not t.buttons["A1"].isEnabled() and not t.buttons["B1"].isEnabled()
+    assert t.buttons["C1"].isEnabled() and "where vials wait" in t.windowTitle()
+    t.buttons["C1"].click()
+    assert t.ok.isEnabled() and t.answer() == {"rack_type": "sbs24", "wells": ["C1"]}
+
+
+def test_a_stated_number_of_vials_is_what_the_person_picks(window):
+    """The request said 3 vials: the vial dialog takes exactly 3."""
+    from agent.rack_dialogs import RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(purpose="select", wells=None, count=3), w)
+    for well in ("A1", "B1"):
+        d.buttons[well].click()
+    assert not d.ok.isEnabled() and d.count.text() == "2 of 3 wells picked"
+    d.buttons["C1"].click()
+    assert d.ok.isEnabled() and d.selected() == ["A1", "B1", "C1"]

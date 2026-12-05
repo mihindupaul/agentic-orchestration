@@ -6,8 +6,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-rviz2 ros-jazzy-robot-state-publisher python3-colcon-common-extensions \
         xvfb x11-utils x11vnc novnc python3-websockify xdotool ffmpeg \
-        libgl1-mesa-dri mesa-utils fonts-dejavu-core \
+        libgl1-mesa-dri mesa-utils fonts-dejavu-core python3-pip \
     && rm -rf /var/lib/apt/lists/*
+# the simulator's libraries (the `simulator` extra in pyproject.toml): vial codes and their barcode labels
+RUN pip3 install --break-system-packages --no-cache-dir python-stdnum python-barcode
 
 ENV DISPLAY=:99 \
     LIBGL_ALWAYS_SOFTWARE=1 \

@@ -54,23 +54,26 @@ class Layout:
     j1_limit_deg: float = 135.0
     j2_limit_deg: float = 155.0
     z_min: float = 0.0
-    z_max: float = 150.0
+    z_max: float = 300.0  # high enough to carry the tallest vial over the tallest rack
 
     home: tuple = (0.0, 300.0, 100.0, 0.0)
 
     # Heights (Z above deck surface).
-    clearance_z: float = 70.0  # lateral moves below this collide
-    tube_top_z: float = 45.0  # tops of tubes standing in racks
-    grip_z_max: float = 60.0  # gripper can grab/release at or below this
+    clearance_z: float = (
+        70.0  # lateral moves with anything (gripper or held vial) below this collide
+    )
+    clearance_margin: float = (
+        25.0  # ... and below the tallest thing on the deck plus this
+    )
+    grip_depth: float = 25.0  # the fingers close this far below a vial's top
+    grip_above_top: float = 15.0  # the gripper closes on a vial with its tip at most this far above the vial's top
+    place_drop_max: float = 40.0  # a released vial lands upright if its bottom is at most this far above its seat
     dock_z_max: float = 25.0  # vial counts as docked in a well at or below this
     xy_tol: float = 3.0  # positional tolerance for pick/place/dock
 
-    # SBS rack geometry.
+    # The SBS footprint every bay takes; the grid inside depends on the rack format (racks.py).
     rack_len: float = 127.76
     rack_wid: float = 85.48
-    well_pitch: float = 9.0
-    n_rows: int = 8
-    n_cols: int = 12
 
     # Eight landscape bays in two columns of four, on the operator's left (+X) of the arm.
     # Numbered in reading order seen from the front: 1 back-left, 2 back-right, ..., 8 front-right.
@@ -97,7 +100,15 @@ class Layout:
             "balance": (-170.0, 520.0),
         }
     )
-    station_well_d: float = 100.0
+    station_well_d: float = 100.0  # the station's round top, as drawn
+    # The widest vial each station's well takes; a wider one strikes its rim (rim_z above the deck).
+    station_max_vial_d: dict = field(
+        default_factory=lambda: {"scanner": 17.0, "heater": 17.0, "balance": 30.0}
+    )
+    station_rim_z: float = 10.0
+    station_floor_z: float = (
+        -15.0
+    )  # the wells are recessed: a docked vial reaches below the deck
 
     # Square deck centred on the arm in X, arm base near the back edge.
     deck_back_y: float = -110.0

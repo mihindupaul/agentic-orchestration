@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 
 from .arm import Arm
 from .clock import Clock
@@ -8,6 +9,7 @@ from .config import HeaterSpec, Layout, Timing
 from .devices import Balance, Heater, Scanner
 from .faults import KNOWN_FAULTS, Faults
 from .kinematics import ik
+from .racks import DEFAULT_FORMAT, RACK_FORMATS
 from .servers import (
     ArmProtocol,
     serve_admin,
@@ -27,17 +29,27 @@ DEFAULT_PORTS = {
     "admin": 9000,
 }
 
-# Demo setup: a full rack in bay 3 (outer column, clearly visible from the front), an empty one in bay 8
-# (diagonally opposite, so moves between them are easy to follow) and a second full rack in bay 2 whose vials
-# have red caps, so they are easy to tell apart from bay 3's blue ones. Bay 2 is loaded last, so bay 3's vials
-# keep the weights they had before it was added.
+# Demo setup: a rack of every format, so a plan can be tried on any of them. A full 96-position rack in bay 3
+# (outer column, clearly visible from the front), an empty one in bay 8 (diagonally opposite, so moves between them
+# are easy to follow) and a second full one in bay 2 whose vials have red caps, so they are easy to tell apart from
+# bay 3's blue ones; then 50 mL tubes in bay 1 and 24-, 54-, 12- and 48-position racks in bays 4 to 7. Racks are loaded
+# in this order, so the vials of bays 3, 8 and 2 keep the weights they had before the others were added.
 DEMO_SOURCE_SLOT, DEMO_EMPTY_SLOT, DEMO_RED_SLOT = 3, 8, 2
+DEMO_DECK = (  # (bay, rack type, vials (None: full), cap colour)
+    (DEMO_SOURCE_SLOT, "sbs96", None, "blue"),
+    (DEMO_EMPTY_SLOT, "sbs96", 0, "blue"),
+    (DEMO_RED_SLOT, "sbs96", None, "red"),
+    (1, "sbs6", 4, "blue"),
+    (4, "sbs24", 10, "blue"),
+    (5, "sbs54", 30, "blue"),
+    (6, "sbs12", 7, "blue"),
+    (7, "sbs48", 20, "blue"),
+)
 
 
 def load_demo_racks(world) -> None:
-    world.load_rack(DEMO_SOURCE_SLOT, f"RACK{DEMO_SOURCE_SLOT:03d}", fill=1.0)
-    world.load_rack(DEMO_EMPTY_SLOT, f"RACK{DEMO_EMPTY_SLOT:03d}", fill=0.0)
-    world.load_rack(DEMO_RED_SLOT, f"RACK{DEMO_RED_SLOT:03d}", fill=1.0, cap="red")
+    for bay, kind, count, cap in DEMO_DECK:
+        world.load_rack(bay, f"RACK{bay:03d}", rack_type=kind, count=count, cap=cap)
 
 
 class Simulator:
@@ -97,10 +109,15 @@ class Simulator:
         return self.ports
 
     async def stop(self) -> None:
+        """Stop listening and stop the arm. Clients still connected are not waited for long: a client that never
+        disconnects (a test that failed half way) must not keep the simulator from stopping."""
         for s in self._servers:
             s.close()
         for s in self._servers:
-            await s.wait_closed()
+            try:
+                await asyncio.wait_for(s.wait_closed(), 1.0)
+            except asyncio.TimeoutError:
+                pass
         await self.arm.stop()
 
     # ------------------------------------------------------------- inspection
@@ -140,7 +157,7 @@ class Simulator:
 
     def reset(self) -> None:
         """Back to how the simulator starts with demo racks, without restarting it: connections stay open.
-        Full racks in bays 3 and 2 (red caps), empty rack in bay 8; nothing in the gripper or an instrument;
+        The demo deck (DEMO_DECK: a rack of every format); nothing in the gripper or an instrument;
         heater off at ambient; arm at home, disabled, no error; no injected faults; balance untared."""
         self.arm.reset()
         self.world.clear()
@@ -158,14 +175,24 @@ class Simulator:
         if cmd == "state":
             return {"ok": True, "state": self.state()}
         if cmd == "load_rack":
-            self.world.load_rack(
-                int(req["slot"]),
-                str(req["barcode"]),
-                fill=req.get("fill", 1.0),
-                content_g=req.get("content_g"),
-                cap=str(req.get("cap", "blue")),
-            )
+            try:
+                self.world.load_rack(
+                    int(req["slot"]),
+                    str(req["barcode"]),
+                    fill=req.get("fill", 1.0),
+                    content_g=req.get("content_g"),
+                    cap=str(req.get("cap", "blue")),
+                    rack_type=str(req.get("rack_type", DEFAULT_FORMAT)),
+                    count=req.get("count"),
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             return {"ok": True}
+        if cmd == "rack_types":
+            return {
+                "ok": True,
+                "rack_types": {n: asdict(f) for n, f in RACK_FORMATS.items()},
+            }
         if cmd == "remove_rack":
             self.world.remove_rack(int(req["slot"]))
             return {"ok": True}
@@ -188,6 +215,7 @@ class Simulator:
                 "ok": True,
                 "present": rack.present,
                 "barcode": rack.barcode,
+                "rack_type": rack.format.name if rack.present else None,
                 "occupied": sorted(well_name(r, c) for (r, c) in rack.wells),
             }
         if cmd == "vial":

@@ -100,7 +100,12 @@ def test_held_vial_follows_the_tool_and_heated_vials_are_tinted():
     _, snap = _snapshot(pick_heated)
     markers = scene.dynamic_markers(snap)
     held = [m for m in markers if m["ns"].startswith("held_")]
-    assert {m["ns"] for m in held} == {"held_body", "held_cap"}
+    assert {m["ns"] for m in held} == {
+        "held_body",
+        "held_cap",
+        "held_label",
+        "held_bars",
+    }
     assert all(m["frame"] == "tool" for m in held)
     assert next(m for m in held if m["ns"] == "held_body")["rgba"] == scene.VIAL_HEATED
     assert sum(m["ns"] == "vial_body" for m in markers) == 2
@@ -140,7 +145,12 @@ def test_diff_sends_only_changes():
     assert len(changed) == len(first) and not deleted
     snap["racks"][0]["vials"] = snap["racks"][0]["vials"][1:]
     changed, deleted, _ = scene.diff(shown, scene.dynamic_markers(snap))
-    assert not changed and {ns for ns, _ in deleted} == {"vial_body", "vial_cap"}
+    assert not changed and {ns for ns, _ in deleted} == {
+        "vial_body",
+        "vial_cap",
+        "vial_label",
+        "vial_bars",
+    }
 
 
 def test_a_full_resend_still_deletes_the_vials_that_are_gone():
@@ -153,6 +163,8 @@ def test_a_full_resend_still_deletes_the_vials_that_are_gone():
     assert len(changed) == len(markers) and {ns for ns, _ in deleted} == {
         "vial_body",
         "vial_cap",
+        "vial_label",
+        "vial_bars",
     }
 
 
@@ -197,7 +209,8 @@ def test_a_vial_set_down_in_any_station_stays_visible_exactly_where_the_gripper_
 
         def set_down(sim, station=station):
             vial = sim.world.racks[1].wells.pop((0, 0))
-            sim.world.held = vial
+            # held as a grip at 20 mm takes it: the fingers 25 mm below its 45 mm top
+            sim.world.held, sim.world.held_offset = vial, 25.0
             x, y = sim.layout.station_xy(station)
             assert sim.world.release((x, y, 20.0, 0.0)).startswith(
                 "placed"
@@ -207,7 +220,7 @@ def test_a_vial_set_down_in_any_station_stays_visible_exactly_where_the_gripper_
         body = [m for m in scene.dynamic_markers(snap) if m["ns"] == ns]
         assert len(body) == 1, f"no vial drawn in the {station}"
         x, y = sim.layout.station_xy(station)
-        bottom = 20.0 - scene.VIAL_GRIP_DEPTH  # where the held vial's bottom was
+        bottom = 20.0 - (scene.VIAL_H - 25.0)  # where the held vial's bottom was
         body_h = scene.VIAL_H - scene.CAP_H
         assert math.isclose(body[0]["xyz"][0] * 1000, x, abs_tol=0.01)
         assert math.isclose(body[0]["xyz"][1] * 1000, y, abs_tol=0.01)
@@ -264,3 +277,73 @@ def test_caps_are_drawn_in_the_vials_colour_wherever_the_vial_is():
         sum(rgba == scene.CAP for (ns, _), rgba in caps.items() if ns == "vial_cap")
         == 2
     )
+
+
+def test_every_rack_format_is_drawn_with_its_own_grid_vials_and_label():
+    """A 24-position rack of 8 mL vials beside the 96-position one: its label, its rack height, and each vial in
+    its well, at its own size, inside the same SBS footprint."""
+
+    def setup(sim):
+        sim.world.load_rack(4, "RACK004", rack_type="sbs24", count=24)
+
+    sim, snap = _snapshot(setup)
+    markers = scene.dynamic_markers(snap)
+    labels = {m["id"]: m["text"] for m in markers if m["ns"] == "rack_labels"}
+    assert labels[1] == "SBS 96 (8x12)" and labels[4] == "SBS 24 (4x6)"
+    rack4 = next(m for m in markers if m["ns"] == "racks" and m["id"] == 4)
+    assert math.isclose(rack4["scale"][2] * 1000, 40.0)  # the 24-position rack's height
+    rack = sim.world.racks[4]
+    bodies = {
+        m["id"]: m for m in markers if m["ns"] == "vial_body" and m["id"] // 1000 == 4
+    }
+    assert len(bodies) == 24
+    for (row, col), vial in rack.wells.items():
+        body = bodies[4 * 1000 + row * 6 + col]
+        x, y = sim.world.well_xy(rack, row, col)
+        assert math.isclose(body["xyz"][0] * 1000, x, abs_tol=0.01)
+        assert math.isclose(body["xyz"][1] * 1000, y, abs_tol=0.01)
+        assert math.isclose(body["scale"][0] * 1000, vial.kind.diameter, abs_tol=0.01)
+
+
+def test_a_vial_label_faces_outward_so_rviz_lights_it():
+    """Each triangle of a label and its bars turns counter-clockwise seen from outside the vial: its normal points
+    away from the vial's axis, so RViz lights it from the front (inward, it shades dark and the bars vanish)."""
+    for m in scene._code("v_", 0, 10.0, 20.0, 0.0, 45.0, "68458473060", 8.0):
+        pts = [tuple(v * 1000 for v in p) for p in m["points"]]
+        for i in range(0, len(pts), 3):
+            a, b, c = pts[i : i + 3]
+            u = [b[k] - a[k] for k in range(3)]
+            v = [c[k] - a[k] for k in range(3)]
+            normal = (
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            )
+            out = (
+                (a[0] + b[0] + c[0]) / 3 - 10.0,
+                (a[1] + b[1] + c[1]) / 3 - 20.0,
+            )  # from the axis
+            assert normal[0] * out[0] + normal[1] * out[1] > 0, m["ns"]
+
+
+def test_the_label_prints_the_code_in_pixels_beside_its_bars():
+    """The digits are built from the label's own pixel font, on the cylinder: one patch per run of lit pixels in
+    a row of each digit, beside the bars (two flat segments each)."""
+    import re
+
+    code = "68458473060"
+    runs = sum(len(re.findall("#+", line)) for ch in code for line in scene.DIGITS[ch])
+    plain = {m["ns"]: m for m in scene._code("v_", 0, 0.0, 0.0, 0.0, 115.0, code, 29.0)}
+    patches = len(plain["v_bars"]["points"]) // 6
+    size, bars = scene._bars(code)
+    assert patches == runs + 2 * len(bars)
+
+
+def test_a_slice_of_unchanged_markers_is_resent_each_tick():
+    """A late RViz catches up from a slice of the unchanged markers sent each tick, never one huge message."""
+    _, snap = _snapshot()
+    markers = scene.dynamic_markers(snap)
+    _, _, shown = scene.diff({}, markers)
+    keys = sorted(shown)[:3]
+    changed, deleted, _ = scene.diff(shown, markers, resend=keys)
+    assert sorted((m["ns"], m["id"]) for m in changed) == keys and not deleted

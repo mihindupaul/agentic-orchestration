@@ -17,6 +17,7 @@ from agent.scheduler import (
 from controller import Controller
 from controller.api import serve
 from simulator import Simulator, Timing
+from simulator.world import vial_code  # noqa: E402
 
 FREE = {
     k: 0
@@ -102,7 +103,9 @@ def test_a_job_is_a_sequence_of_station_actions():
         )  # A1 never reads
         res = await vial_job(core, ["A1", "B1", "C1", "D1"], 3, 8)
         assert res["A1"] == {"status": "failed", "reason": "no read"}
-        assert res["B1"]["status"] == "ok" and res["B1"]["code"] == "RK-3-B1"
+        assert res["B1"]["status"] == "ok" and res["B1"]["code"] == vial_code(
+            sim.world.seed, "RK-3", "B1"
+        )
         assert res["C1"]["status"] == "ok"
         assert res["D1"] == {"status": "empty"}
         assert sim.admin({"cmd": "rack_map", "slot": 3})["occupied"] == [

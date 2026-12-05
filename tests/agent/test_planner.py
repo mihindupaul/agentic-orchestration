@@ -3,7 +3,7 @@
 `Scripted` stands in for the model: a Pydantic AI `FunctionModel` that plays a fixed script of tool calls,
 which the real agent loop runs against the *real* tool functions (so their results and errors are real), then a
 final reply. That checks everything on our side of the API: what the planner sends, how the tools answer, what
-comes back out. The cell's tools (describe_cell, rack_inventory) come over real MCP from the controller's
+comes back out. The cell's tools (describe_cell, describe_configuration) come over real MCP from the controller's
 endpoint, serving the demo deck (`DemoCell`) in a thread of its own."""
 
 import json
@@ -21,9 +21,34 @@ from controller.mcp_server import Background  # noqa: E402
 
 from agent import DemoInventory, PlanningError, WorkflowSpec, plan_workflow  # noqa: E402
 from agent.planner import SETTINGS, SYSTEM_PROMPT  # noqa: E402
-from agent.tools import PlanBox, make_tools  # noqa: E402
+from agent.tools import BayGuess, PlanBox, make_tools  # noqa: E402
 from agent.validator import validate  # noqa: E402
 from controller.labware import SBS96  # noqa: E402
+from deck import described  # noqa: E402
+
+
+def per_bay(answer):
+    """A stand-in person who answers the window's questions one bay at a time with `answer(question)`: a question
+    about several bays ("setup") gets an answer for each of them."""
+
+    def person(question):
+        if question["purpose"] != "setup":
+            return answer(question)
+        replies = {
+            b["bay"]: answer({**question, **b, "purpose": "setup"})
+            for b in question["bays"]
+        }
+        return None if None in replies.values() else replies
+
+    return person
+
+
+def setup(tools, *bays, question="What stands there?", rack_type=None):
+    """Call ask_rack_setup about `bays` as the AI would."""
+    return tools["ask_rack_setup"](
+        question, [BayGuess(bay=b, rack_type=rack_type) for b in bays]
+    )
+
 
 GOOD_SPEC = {
     "version": 1,
@@ -42,6 +67,11 @@ GOOD_SPEC = {
             "steps": [{"op": "heat", "celsius": 40, "hold_s": 20}],
             "destination": {"bay": 8, "wells": "same"},
         },
+    ],
+    # what the person said stands there: a full 96-position rack in bay 3, an empty one in bay 8
+    "racks": [
+        {"bay": 3, "rack_type": "sbs96", "wells": SBS96.wells()},
+        {"bay": 8, "rack_type": "sbs96", "wells": []},
     ],
 }
 
@@ -104,7 +134,7 @@ def spec_errors(data: dict) -> str:
         checked = WorkflowSpec.model_validate(data)
     except ValidationError as exc:
         return str(exc)
-    return "\n".join(validate(checked, DemoInventory()).errors)
+    return "\n".join(validate(described(checked), DemoInventory()).errors)
 
 
 def test_the_example_spec_is_valid_and_lists_its_wells():
@@ -161,35 +191,28 @@ def test_what_the_cell_cannot_do_is_refused_by_the_validator_not_the_schema(
 
 # ------------------------------------------------------------------------------------------- the tools
 def test_the_agent_carries_no_description_of_the_cell():
-    assert set(tools_of()) == {"submit_workflow", "mark_plan_ready"}  # its own tools
+    assert set(tools_of()) == {
+        "submit_workflow",
+        "mark_plan_ready",
+        "ask_rack_setup",
+        "ask_vial_selection",
+    }  # its own tools
     import agent.tools
 
     assert not hasattr(agent.tools, "CELL")
 
 
 def test_the_cell_tools_come_from_the_controller_over_mcp():
-    _, script = plan(
-        "what is in bays 3, 8 and 5?",
-        [
-            [("describe_cell", {})],
-            [
-                ("rack_inventory", {"bay": 3}),
-                ("rack_inventory", {"bay": 8}),
-                ("rack_inventory", {"bay": 5}),
-                ("rack_inventory", {"bay": 9}),
-            ],
-        ],
-    )
-    answers = {}
-    for name, content, _error in script.results:
-        answers.setdefault(name, []).append(content)
-    assert "heater" in json.loads(answers["describe_cell"][0])["instruments"]
-    bay3, bay8, bay5, bay9 = answers["rack_inventory"]
+    """What the cell is comes over MCP; what stands on its deck does not (the cell cannot see it): no rack tool."""
+    _, script = plan("what can the cell do?", [[("describe_cell", {})]])
+    (name, content, error), *_ = script.results
+    assert name == "describe_cell" and not error
+    cell = json.loads(content)
     assert (
-        json.loads(bay3)["count"] == 96 and json.loads(bay3)["vials_per_row"]["C"] == 12
+        "heater" in cell["instruments"]
+        and "the person says" in cell["rack_bays"]["which_rack"]
     )
-    assert json.loads(bay8)["count"] == 0 and json.loads(bay5)["present"] is False
-    assert "no bay 9" in bay9  # the controller's error reaches the model
+    assert "rack_inventory" not in {t.name for t in script.info.function_tools}
 
 
 def test_describe_the_workcell_reads_the_whole_configuration_and_plans_nothing():
@@ -206,9 +229,7 @@ def test_describe_the_workcell_reads_the_whole_configuration_and_plans_nothing()
         "scanner": "code_reader",
         "heater": "heater",
     }
-    assert (
-        len(config["operations"]) == 10 and config["connection"]["connected"] is False
-    )
+    assert len(config["operations"]) == 9 and config["connection"]["connected"] is False
     assert result.spec is None and not result.ready
 
 
@@ -252,7 +273,6 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
         "scan and weigh C and E, heat D and F, all to bay 8",
         [
             [("describe_cell", {})],
-            [("rack_inventory", {"bay": 3}), ("rack_inventory", {"bay": 8})],
             [("submit_workflow", bad)],  # rejected: the model gets the field error ...
             [("submit_workflow", GOOD_SPEC)],  # ... and submits a corrected spec
             [
@@ -270,18 +290,17 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
     assert parts["user-prompt"] == "scan and weigh C and E, heat D and F, all to bay 8"
     assert {t.name for t in script.info.function_tools} == {
         "describe_cell",
-        "rack_inventory",
         "describe_configuration",
         "submit_workflow",
         "mark_plan_ready",
+        "ask_rack_setup",
+        "ask_vial_selection",
     }
     assert script.info.model_settings["max_tokens"] == 16000
     # the stand-in cannot think, so Pydantic AI leaves thinking out of what it gets: check the setting itself
     assert SETTINGS["thinking"] == "high"
 
     assert [error for _, _, error in script.results] == [
-        False,
-        False,
         False,
         True,
         False,
@@ -291,8 +310,6 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
     assert result.reply.startswith("Rows C and E")
     assert [name for name, _ in result.tool_calls] == [
         "describe_cell",
-        "rack_inventory",
-        "rack_inventory",
         "submit_workflow",
         "submit_workflow",
         "mark_plan_ready",
@@ -313,16 +330,16 @@ def test_the_tool_calls_are_reported_as_they_happen():
     seen = []
     plan(
         "...",
-        [[("rack_inventory", {"bay": 3})]],
+        [[("describe_cell", {})]],
         on_tool_call=lambda name, args: seen.append((name, args)),
     )
-    assert seen == [("rack_inventory", {"bay": 3})]
+    assert seen == [("describe_cell", {})]
 
 
 def test_no_spec_when_the_ai_explains_instead_of_submitting():
     result, _ = plan(
         "shake row A",
-        [[("rack_inventory", {"bay": 3})]],
+        [[("describe_cell", {})]],
         reply="The cell has no shaker; nearest plan: ...",
     )
     assert result.spec is None and "no shaker" in result.reply
@@ -505,7 +522,7 @@ def test_an_answer_continues_the_conversation():
     """The AI asks for a temperature; the person's answer is sent with the earlier turns, and the AI plans."""
     first, _ = plan(
         "Heat row E of bay 3, then bay 8.",
-        [[("rack_inventory", {"bay": 3})]],
+        [[("describe_cell", {})]],
         reply="Which temperature, 25 to 100 C?",
     )
     assert first.spec is None and first.conversation == [
@@ -529,7 +546,7 @@ def test_an_answer_continues_the_conversation():
     second, script = plan(
         "50 C, hold 10 s",
         [
-            [("submit_workflow", heat_e)],
+            [("submit_workflow", described(heat_e))],
             [("mark_plan_ready", {"note": "Row E to 50 C."})],
         ],
         reply="Row E will be heated to 50 C.",
@@ -647,9 +664,8 @@ def test_a_swap_is_rejected_until_the_ai_adds_transit_wells():
     result, script = plan(
         "swap the first row of vials with the last row in bay 3",
         [
-            [("rack_inventory", {"bay": 3}), ("rack_inventory", {"bay": 8})],
-            [("submit_workflow", swap)],
-            [("submit_workflow", with_transit)],
+            [("submit_workflow", described(swap))],
+            [("submit_workflow", described(with_transit))],
             [
                 (
                     "mark_plan_ready",
@@ -660,9 +676,9 @@ def test_a_swap_is_rejected_until_the_ai_adds_transit_wells():
     )
     errors = [(text, err) for _, text, err in script.results]
     assert (
-        errors[2][1]
-        and "form a cycle" in str(errors[2][0])
-        and "add 12 more to transit" in str(errors[2][0])
+        errors[0][1]
+        and "form a cycle" in str(errors[0][0])
+        and "add 12 more to transit" in str(errors[0][0])
     )
     assert result.ready and len(result.report.routes) == 12
     assert result.report.moves["a_to_h"][0] == ("A1", "H1")
@@ -684,7 +700,10 @@ def test_a_spec_with_routes_is_accepted():
     }
     result, _ = plan(
         "weigh row C; heavier than 1 g to bay 8, otherwise back",
-        [[("submit_workflow", spec)], [("mark_plan_ready", {"note": "sort row C"})]],
+        [
+            [("submit_workflow", described(spec))],
+            [("mark_plan_ready", {"note": "sort row C"})],
+        ],
     )
     assert result.ready and result.spec.processes[0].routes[0].then.bay == 8
     assert len(result.report.candidates) == 12
@@ -740,3 +759,494 @@ def test_local_models_lists_what_ollama_has_and_nothing_when_it_is_not_running()
         server.shutdown()
         server.server_close()
     assert local_models(url) == []  # not running: nothing, quickly, no error
+
+
+# ------------------------------------------------------------------------------- asking about a rack
+def test_the_ai_asks_about_an_unclear_rack_and_the_answer_goes_into_the_spec():
+    """In the window, what stands in each bay comes from the person: a spec submitted before anyone has said is
+    refused (the cell cannot see its racks). The AI asks about each bay, the person answers in the dialog (here a
+    stand-in), and the answers are in the accepted spec although the AI's spec left them out."""
+    asked = []
+    no_deck = {k: v for k, v in GOOD_SPEC.items() if k != "racks"}
+
+    def person(question):
+        asked.append(question)
+        return {  # the demo deck: bay 3 full, bay 8 empty; both answered in one dialog
+            b["bay"]: {
+                "rack_type": "sbs96",
+                "wells": SBS96.wells() if b["bay"] == 3 else [],
+            }
+            for b in question["bays"]
+        }
+
+    ask = (
+        "ask_rack_setup",
+        {"question": "What is in bays 3 and 8?", "bays": [{"bay": 3}, {"bay": 8}]},
+    )
+
+    result, script = plan(
+        "scan rows C to F of bay 3 and put them in bay 8",
+        [
+            [
+                ("submit_workflow", no_deck)
+            ],  # too early: nobody has said what is in bays 3 and 8
+            [ask],  # one call, one dialog, both bays
+            [("submit_workflow", no_deck)],
+        ],
+        ask_rack=person,
+    )
+    refused = script.results[0]
+    assert refused[0] == "submit_workflow" and refused[2]
+    assert (
+        "nobody has said what stands in bay(s) 3, 8: call ask_rack_setup" in refused[1]
+    )
+    (question,) = asked  # asked once
+    assert question["bays"] == [
+        {"bay": 3, "rack_type": None, "wells": None},
+        {"bay": 8, "rack_type": None, "wells": None},
+    ]
+    assert set(question["rack_types"]) >= {
+        "sbs96",
+        "sbs24",
+        "sbs6",
+    }  # the cell's catalog, for the drop-down
+    answered = json.loads(script.results[1][1])["answers"]
+    assert answered["3"]["count"] == 96 and answered["8"]["count"] == 0
+    stated = result.spec.racks
+    assert [(r.bay, r.rack_type, len(r.wells)) for r in stated] == [
+        (3, "sbs96", 96),
+        (8, "sbs96", 0),
+    ]
+
+
+def test_without_a_dialog_or_an_answer_the_ai_is_told_to_ask_in_its_reply():
+    tools = tools_of()
+    assert "ask the person in your reply" in setup(tools, 4)
+    box = PlanBox()
+    closed = {
+        t.name: t.function
+        for t in make_tools(DemoInventory(), box, ask_rack=lambda q: None)
+    }
+    assert "closed the dialog without answering" in setup(closed, 4)
+    assert box.rack_answers == {}
+
+
+def test_what_the_person_says_is_the_deck():
+    """The person says bay 3 holds a 24-position rack (rows A-D): a plan using its rows E and F is refused, whatever
+    really stands there (nothing reports it; the run would find out)."""
+    box = PlanBox()
+    tools = {
+        t.name: t.function
+        for t in make_tools(
+            DemoInventory(),
+            box,
+            ask_rack=per_bay(
+                lambda q: (
+                    {"rack_type": "sbs24", "wells": ["A1"]}
+                    if q["bay"] == 3
+                    else {"rack_type": "sbs96", "wells": []}
+                )
+            ),
+        )
+    }
+    setup(tools, 3, 8)
+    no_deck = {k: v for k, v in GOOD_SPEC.items() if k != "racks"}
+    with pytest.raises(ModelRetry, match="bay 3 holds a sbs24 rack .*which has no E"):
+        tools["submit_workflow"](WorkflowSpec.model_validate(no_deck))
+    assert box.spec is None
+
+
+def test_a_choice_of_vials_comes_back_as_a_choice_and_never_becomes_the_racks_contents():
+    """ask_vial_selection offers only wells the person said hold a vial; with nothing said about the bay, any well
+    and the rack type too. Its answer goes back to the AI as source wells: only the rack type is recorded."""
+    seen = []
+
+    def person(question):
+        seen.append(question)
+        if question["purpose"] == "setup":
+            return {"rack_type": "sbs96", "wells": ["A1", "B1", "C1"]}
+        return {
+            "rack_type": "sbs96",
+            "wells": ["B1", "H12"],
+        }  # H12 holds no vial: dropped
+
+    box = PlanBox()
+    tools = {
+        t.name: t.function
+        for t in make_tools(DemoInventory(), box, ask_rack=per_bay(person))
+    }
+    setup(tools, 3)
+    chosen = json.loads(tools["ask_vial_selection"](3, "Which vials to weigh?", ["B1"]))
+    question = seen[-1]
+    assert question["purpose"] == "select" and question["available"] == [
+        "A1",
+        "B1",
+        "C1",
+    ]
+    assert question["rack_type"] == "sbs96" and question["wells"] == ["B1"]
+    assert chosen["chosen"] == ["B1"] and "not what the rack holds" in chosen["note"]
+    assert box.rack_answers[3].wells == [
+        "A1",
+        "B1",
+        "C1",
+    ]  # the setup, unchanged by the choice
+
+    other = PlanBox()
+    unsaid = {
+        t.name: t.function
+        for t in make_tools(
+            DemoInventory(),
+            other,
+            ask_rack=lambda q: (
+                seen.append(q) or {"wells": ["A1"], "rack_type": "sbs24"}
+            ),
+        )
+    }
+    picked = json.loads(unsaid["ask_vial_selection"](4, "Which?"))
+    assert (
+        seen[-1]["available"] is None and seen[-1]["rack_type"] is None
+    )  # nothing said: any well, any type
+    assert picked["chosen"] == ["A1"]
+    assert (
+        other.rack_answers[4].rack_type == "sbs24"
+        and other.rack_answers[4].wells is None
+    )
+
+
+def test_picking_the_vials_to_work_on_is_enough_said_about_a_bay():
+    """A bay whose vials the person picked needs no second question about the whole rack: the plan is accepted.
+    A bay nobody said anything about is still asked about."""
+    box = PlanBox()
+    tools = {
+        t.name: t.function
+        for t in make_tools(
+            DemoInventory(),
+            box,
+            ask_rack=lambda q: {"rack_type": "sbs96", "wells": ["C1", "C2"]},
+        )
+    }
+    same_bay = WorkflowSpec.model_validate(
+        {
+            "name": "t",
+            "summary": "t",
+            "processes": [
+                {
+                    "id": "p",
+                    "source": {"bay": 3, "wells": ["C1", "C2"]},
+                    "steps": [{"op": "weigh"}],
+                    "destination": {"bay": 3, "wells": "same"},
+                }
+            ],
+        }
+    )
+    with pytest.raises(ModelRetry, match=r"bay\(s\) 3: call ask_rack_setup"):
+        tools["submit_workflow"](same_bay)
+    tools["ask_vial_selection"](3, "Which vials to weigh?")
+    assert tools["submit_workflow"](same_bay).startswith("accepted")
+    # a choice is not the rack's contents: only the rack type is recorded, which wells hold vials is not said
+    assert [(r.bay, r.rack_type, r.wells) for r in box.spec.racks] == [
+        (3, "sbs96", None)
+    ]
+    other = same_bay.model_copy(deep=True)
+    other.processes[0].destination.bay = 8
+    with pytest.raises(ModelRetry, match=r"bay\(s\) 8:"):
+        tools["submit_workflow"](other)
+
+
+def test_dialog_answers_hold_for_the_rest_of_the_conversation():
+    """A vial choice made in one turn still counts in the next (the person answered the temperature there): the
+    plan is accepted without asking again, and the AI is reminded of the answer."""
+    asked = []
+
+    def person(question):
+        asked.append(question["purpose"])
+        return {"rack_type": "sbs96", "wells": ["C1", "C2"]}
+
+    first, _ = plan(
+        "heat 2 vials in bay 3",
+        [[("ask_vial_selection", {"bay": 3, "question": "Which 2 vials?"})]],
+        reply="Which temperature and hold time?",
+        ask_rack=person,
+    )
+    assert first.answers["selections"] == {3: ["C1", "C2"]} and asked == ["select"]
+    spec = {
+        "name": "heat_two",
+        "summary": "C1 and C2 heated to 40 C for 10 s, back to their wells.",
+        "processes": [
+            {
+                "id": "heat",
+                "source": {"bay": 3, "wells": ["C1", "C2"]},
+                "steps": [{"op": "heat", "celsius": 40, "hold_s": 10}],
+                "destination": {"bay": 3, "wells": "same"},
+            }
+        ],
+    }
+    second, script = plan(
+        "40 C for 10 s",
+        [[("submit_workflow", described(spec))]],
+        history=first.conversation,
+        answers=first.answers,
+        ask_rack=person,
+    )
+    assert second.spec is not None and asked == ["select"]  # no second dialog
+    sent = [
+        p.content for p in script.requests[0][-1].parts if p.part_kind == "user-prompt"
+    ][0]
+    assert "in bay 3, work on the vials in C1, C2" in sent and sent.endswith(
+        "40 C for 10 s"
+    )
+    assert second.conversation[-2] == {
+        "role": "user",
+        "content": "40 C for 10 s",
+    }  # the note is not shown
+
+
+def test_a_bay_already_answered_about_is_never_asked_about_again():
+    """After the person picked vials in a bay, asking what stands there (or which vials, again) shows no dialog:
+    the AI gets the earlier answer back."""
+    shown = []
+    box = PlanBox()
+    tools = {
+        t.name: t.function
+        for t in make_tools(
+            DemoInventory(),
+            box,
+            ask_rack=lambda q: (
+                shown.append(q["purpose"])
+                or (
+                    {
+                        b["bay"]: {"rack_type": "sbs96", "wells": ["C1"]}
+                        for b in q["bays"]
+                    }
+                    if q["purpose"] == "setup"
+                    else {"rack_type": "sbs96", "wells": ["C1"]}
+                )
+            ),
+        )
+    }
+    tools["ask_vial_selection"](3, "Which vial?")
+    again = json.loads(setup(tools, 3))["earlier"]["3"]  # no dialog: the earlier answer
+    assert (
+        again["chosen"] == ["C1"] and "do not ask about this bay again" in again["note"]
+    )
+    assert json.loads(tools["ask_vial_selection"](3, "Which vial, once more?"))[
+        "chosen"
+    ] == ["C1"]
+    both = json.loads(setup(tools, 3, 8))  # bay 3 answered already: only bay 8 is asked
+    assert list(both["answers"]) == ["8"] and list(both["earlier"]) == ["3"]
+    assert "already said what stands" in setup(tools, 8)
+    assert shown == ["select", "setup"]  # one dialog for each question that needed one
+
+
+def test_the_ais_rack_type_guess_reaches_the_dialog_only_if_the_person_named_it():
+    """The AI suggests sbs24 for bay 3: the dialog gets it only when the person's words name it ("24-position",
+    "sbs24"); otherwise it opens with no rack type chosen."""
+    from agent.tools import named_in
+
+    seen = []
+    catalog = DemoInventory().capabilities()["deck"]["rack_types"]
+
+    def tools(said):
+        return {
+            t.name: t.function
+            for t in make_tools(
+                DemoInventory(),
+                PlanBox(),
+                ask_rack=lambda q: seen.append(q) or None,
+                words=said,
+            )
+        }
+
+    setup(tools("heat the vials in bay 3"), 3, rack_type="sbs24")
+    assert seen[-1]["bays"][0]["rack_type"] is None  # never named: undefined
+    setup(tools("bay 3 has a 24-position rack"), 3, rack_type="sbs24")
+    assert seen[-1]["bays"][0]["rack_type"] == "sbs24"
+    assert named_in("sbs24", "an SBS24 rack", catalog) and named_in(
+        "sbs96", "a 96 well plate", catalog
+    )
+    assert not named_in(
+        "sbs24", "24 vials in bay 4", catalog
+    )  # a count of vials is not a rack type
+
+
+def test_the_person_picks_where_vials_go_and_where_they_wait():
+    """Destinations: as many wells as vials, in the order picked, any well (in a swap they are emptied first).
+    Transit: free wells only, none the plan uses. Asked once each; the answers last for the conversation."""
+    seen = []
+
+    def person(q):
+        seen.append(q)
+        if q["purpose"] == "setup":
+            return {
+                b["bay"]: {"rack_type": "sbs96", "wells": ["A1", "B1"]}
+                for b in q["bays"]
+            }
+        if q.get("role") == "destination":
+            return {"rack_type": "sbs96", "wells": ["H3", "A12", "C1"]}
+        return {
+            "rack_type": "sbs96",
+            "wells": ["A1", "E5", "C2"],
+        }  # A1 holds a vial, C2 is used: dropped
+
+    box = PlanBox()
+    tools = {
+        t.name: t.function for t in make_tools(DemoInventory(), box, ask_rack=person)
+    }
+    with pytest.raises(ModelRetry, match="how many wells"):
+        tools["ask_vial_selection"](2, "Where do they go?", role="destination")
+    went = json.loads(
+        tools["ask_vial_selection"](
+            2,
+            "Where in bay 2 do the 3 vials go?",
+            role="destination",
+            count=3,
+            paired_with=["3 A1", "3 B1", "3 C1"],
+        )
+    )
+    q = seen[-1]
+    assert q["role"] == "destination" and q["count"] == 3 and q["taken"] == []
+    assert q["paired_with"] == ["3 A1", "3 B1", "3 C1"] and q["available"] is None
+    assert went["chosen"] == ["H3", "A12", "C1"]  # the order picked, not column order
+    assert "destination `wells`" in went["note"]
+    assert (
+        box.rack_answers[2].rack_type == "sbs96" and box.rack_answers[2].wells is None
+    )
+
+    setup(tools, 5)  # bay 5: A1 and B1 hold vials
+    waits = json.loads(
+        tools["ask_vial_selection"](
+            5, "Where may vials wait?", role="transit", count=2, exclude=["c2"]
+        )
+    )
+    assert seen[-1]["taken"] == ["A1", "B1", "C2"]
+    assert waits["chosen"] == ["E5"] and "`transit`" in waits["note"]
+    asked = len(seen)
+    again = json.loads(
+        tools["ask_vial_selection"](2, "Where?", role="destination", count=3)
+    )
+    assert (
+        again["chosen"] == ["H3", "A12", "C1"] and len(seen) == asked
+    )  # no second dialog
+
+    first, _ = plan(
+        "swap 3 vials of bay 3 with bay 2",
+        [
+            [
+                (
+                    "ask_vial_selection",
+                    {"bay": 2, "question": "Where?", "role": "destination", "count": 3},
+                )
+            ]
+        ],
+        reply="Which vials of bay 2 go to bay 3?",
+        ask_rack=person,
+    )
+    assert first.answers["places"] == {("destination", 2): ["H3", "A12", "C1"]}
+    _, script = plan(
+        "A1 to C1",
+        [[]],
+        reply="ok",
+        history=first.conversation,
+        answers=first.answers,
+        ask_rack=person,
+    )
+    sent = [
+        p.content for p in script.requests[0][-1].parts if p.part_kind == "user-prompt"
+    ][0]
+    assert "in bay 2, put the vials into H3, A12, C1, in this order" in sent
+
+
+def test_destination_wells_holding_a_vial_that_stays_cannot_be_picked():
+    """A full rack: only the wells whose vials the plan moves out (picked as sources, or named as freed) are
+    offered as destinations."""
+    seen = []
+
+    def person(q):
+        seen.append(q)
+        if q["purpose"] == "setup":
+            return {
+                b["bay"]: {"rack_type": "sbs24", "wells": SBS24_ALL} for b in q["bays"]
+            }
+        return {"rack_type": "sbs24", "wells": ["A1", "B1"]}
+
+    box = PlanBox()
+    tools = {
+        t.name: t.function for t in make_tools(DemoInventory(), box, ask_rack=person)
+    }
+    setup(tools, 2)
+    tools["ask_vial_selection"](2, "Which 2?", role="source", count=2)
+    tools["ask_vial_selection"](2, "Where?", role="destination", count=3, freed=["c1"])
+    taken = set(seen[-1]["taken"])
+    assert {"A1", "B1", "C1"}.isdisjoint(taken) and taken == set(SBS24_ALL) - {
+        "A1",
+        "B1",
+        "C1",
+    }
+
+
+SBS24_ALL = [f"{r}{c}" for c in range(1, 7) for r in "ABCD"]
+
+
+def test_a_reply_that_promises_a_dialog_is_sent_back_to_ask_now():
+    """With a dialog at hand, "I'll show you the grid" is not an answer: the AI is told to call the tool, and does."""
+    from agent.tools import promises_a_dialog
+
+    assert promises_a_dialog("I'll show you the bay 2 grid so you can click both sets.")
+    assert promises_a_dialog("Let me ask you what stands there.")
+    assert promises_a_dialog("I will let you pick the 3 wells.")
+    assert not promises_a_dialog("Which temperature should the heater reach?")
+    answers = iter(
+        [
+            ModelResponse(
+                parts=[
+                    TextPart("I'll show you the bay 3 grid so you can pick the vials.")
+                ]
+            ),
+            ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        "ask_vial_selection",
+                        {"bay": 3, "question": "Which 3?", "count": 3},
+                    )
+                ]
+            ),
+            ModelResponse(parts=[TextPart("Which way round should they swap?")]),
+        ]
+    )
+    sent = []
+
+    def model(messages, info):
+        sent.append(messages[-1])
+        return next(answers)
+
+    asked = []
+    result = plan_workflow(
+        "swap 3 vials in bay 3",
+        DemoInventory(),
+        model=FunctionModel(model),
+        mcp_url=MCP_URL,
+        ask_rack=lambda q: (
+            asked.append(q) or {"rack_type": "sbs96", "wells": ["A1", "B1", "C1"]}
+        ),
+    )
+    assert "do it now" in str(sent[1].parts[0].content)  # the nudge
+    assert asked and asked[0]["count"] == 3
+    assert result.reply == "Which way round should they swap?"
+
+
+def test_no_transit_dialog_for_a_bay_said_to_be_full():
+    shown = []
+
+    def person(q):
+        shown.append(q["purpose"])
+        return {b["bay"]: {"rack_type": "sbs24", "wells": SBS24_ALL} for b in q["bays"]}
+
+    tools = {
+        t.name: t.function
+        for t in make_tools(DemoInventory(), PlanBox(), ask_rack=person)
+    }
+    setup(tools, 8)
+    said = tools["ask_vial_selection"](
+        8, "Where may a vial wait?", role="transit", count=1
+    )
+    assert "ask for transit wells in another bay" in said and shown == ["setup"]

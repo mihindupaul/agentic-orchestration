@@ -18,6 +18,8 @@ sudo apt-get install -y /tmp/ros2-apt-source.deb
 sudo apt-get update
 sudo apt-get upgrade -y
 sudo apt-get install -y ros-jazzy-desktop ros-dev-tools git python3-pip python3-venv mesa-utils
+# the simulator's libraries (the `simulator` extra in pyproject.toml): vial codes and their barcode labels
+pip3 install --user --break-system-packages python-stdnum python-barcode
 
 grep -qxF 'source /opt/ros/jazzy/setup.bash' ~/.bashrc || echo 'source /opt/ros/jazzy/setup.bash' >> ~/.bashrc
 echo "ROS2 Jazzy installed."

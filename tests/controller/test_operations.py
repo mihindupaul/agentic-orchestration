@@ -6,6 +6,7 @@ import pytest
 
 from controller.errors import GripperEmpty, OperationError
 from controller.operations import Workcell
+from simulator.world import vial_code  # noqa: E402
 from simulator import Simulator, Timing
 
 FREE = {
@@ -54,7 +55,7 @@ def test_one_tube_scan_weigh_heat():
         sim.admin({"cmd": "load_rack", "slot": 8, "barcode": "R8", "fill": []})
         await cell.pick("1 A1")
         await cell.place("scanner")
-        assert (await cell.run("scan"))["code"] == "R1-A1"
+        assert (await cell.run("scan"))["code"] == vial_code(sim.world.seed, "R1", "A1")
         await cell.pick("scanner")
         await cell.place("balance")
         grams = (await cell.run("weigh"))["grams"]

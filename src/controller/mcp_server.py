@@ -1,19 +1,18 @@
 """The controller's MCP endpoint: the workcell describes itself to a planning agent.
 
 MCP (Model Context Protocol) is a standard way for an AI application to discover and call tools that another
-program offers. Here the controller is the MCP server: it publishes what the cell is and what is on its deck
-right now, and the planning agent (an MCP client) lists these tools at the start of a plan and calls them, the
+program offers. Here the controller is the MCP server: it publishes what the cell is and what it can do (not
+what stands on its deck: the cell cannot see its vials, so the person says that), and the planning agent (an MCP client) lists these tools at the start of a plan and calls them, the
 same way it calls its own. The agent carries no description of the cell; whichever cell it connects to tells it.
 
 The MCP server (the official MCP SDK's `MCPServer`) is mounted in a FastAPI app at `/mcp`, next to plain REST
 routes for people and tests:
 
   MCP tools      describe_cell            the cell: bays, rack geometry, instruments, steps and their limits
-                 rack_inventory(bay)      which wells of a bay hold vials now
                  describe_configuration   everything declared, for a person verifying the cell: every device
                                           with the driver that drives it, its ports and settings,
                                           every operation with its parameters, limits, results and an example
-  REST           GET /describe, GET /capabilities (the same as data), GET /configuration, GET /racks/{bay},
+  REST           GET /describe, GET /capabilities (the same as data), GET /configuration,
                  GET /health
 
 `make ctl` serves it on :8710 beside the JSON API (:8700), in the controller's own process, so the tools ask the
@@ -30,39 +29,18 @@ import threading
 import time
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-
-from .errors import ControllerError
-
-
-async def inventory(source, bay: int) -> dict:
-    """A bay's rack as the planner reads it: the rack map plus counts per row and per column."""
-    rack = await source.rack_map(int(bay))
-    layout = source.deck.bay(int(bay)).rack  # the rack type standing there
-    occupied = rack["occupied"]
-    return {
-        **rack,
-        "rack_type": layout.name,
-        "count": len(occupied),
-        "vials_per_row": {
-            row: sum(w[0] == row for w in occupied) for row in layout.row_letters
-        },
-        "vials_per_column": {
-            col: sum(w[1:] == str(col) for w in occupied) for col in layout.columns
-        },
-    }
 
 
 def make_mcp(source) -> MCPServer:
     """The MCP tools over `source`: anything with a `deck`, `describe()`, `capabilities()`, `configuration()` and
-    `async rack_map(bay)`, i.e. the live `Controller` or a `DemoCell`."""
+    i.e. the live `Controller` or a `DemoCell`."""
     server = MCPServer(
         "workcell",
-        instructions="The workcell describes itself: call describe_cell before planning, and "
-        "rack_inventory for every bay a plan uses. When a person asks what the workcell is or how it is "
-        "configured, call describe_configuration and report it in full.",
+        instructions="The workcell describes itself: call describe_cell before planning. What stands in its bays "
+        "(rack types, vials) is not something the cell can see: the person says it. When a person asks what the "
+        "workcell is or how it is configured, call describe_configuration and report it in full.",
         log_level="WARNING",
     )
 
@@ -86,21 +64,6 @@ def make_mcp(source) -> MCPServer:
         Planning does not need it: describe_cell is enough there.
         """
         return json.dumps(source.configuration(), separators=(",", ":"))
-
-    @server.tool()
-    async def rack_inventory(bay: int) -> str:
-        """List which wells of a rack bay hold vials right now.
-
-        Use it for every bay a plan takes vials from or puts vials into: a plan may only pick from wells that
-        hold vials and only place into wells that are free.
-
-        Args:
-            bay: Rack bay number, one of the bays describe_cell lists.
-        """
-        try:
-            return json.dumps(await inventory(source, bay))
-        except (ValueError, ControllerError) as exc:
-            raise ToolError(str(exc)) from exc
 
     return server
 
@@ -134,13 +97,6 @@ def make_app(source) -> FastAPI:
     @app.get("/configuration")
     def configuration() -> dict:
         return source.configuration()
-
-    @app.get("/racks/{bay}")
-    async def rack(bay: int) -> dict:
-        try:
-            return await inventory(source, bay)
-        except (ValueError, ControllerError) as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return app
 

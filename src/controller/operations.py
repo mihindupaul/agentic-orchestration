@@ -2,8 +2,9 @@
 
 The devices are deliberately simple: the arm moves to x, y, z and opens or closes its gripper, the
 instruments read or heat whatever is in front of them. Everything that needs to know the deck lives
-here, on the controller side: where bays and stations are (`Deck`), which height to work at, and the
-sequence of moves that makes a pick or a place safe. What a cell's instruments do is the cell's own
+here, on the controller side: where bays and stations are (`Deck`), which rack stands in each bay now
+(`racks`, set through `set_rack` with what the plan says), which height to work at for the vial in hand, how high to travel over
+what stands on the deck, and the sequence of moves that makes a pick or a place safe. What a cell's instruments do is the cell's own
 (`cells/<cell>/operations.py`); `Workcell.run` calls those.
 
     cell = await Workcell.connect("192.168.64.4")
@@ -18,6 +19,7 @@ from __future__ import annotations
 from .deck import Deck, Target
 from .devices import Devices
 from .errors import GripperEmpty, InvalidRequest, OperationError, VialLost
+from .labware import RackType, VialType, rack_type
 
 
 def where_words(where) -> list:
@@ -45,6 +47,12 @@ class Workcell:
             None  # last commanded position; None when unknown (after an error)
         )
         self.z: float | None = None
+        # What stands where now. `racks` is the one place that says which rack is in each bay (None: no rack);
+        # it starts as the deck declares and changes only through `set_rack`: the person running a plan says what
+        # stands where (the deck cannot see its vials), and a deck that differs shows when the arm gets there. `held` is the vial in the gripper, `in_station` what was set down in each station.
+        self.racks: dict = {n: b.rack for n, b in deck.bays.items()}
+        self.held: VialType | None = None
+        self.in_station: dict = {}
 
     @classmethod
     async def connect(
@@ -56,7 +64,54 @@ class Workcell:
         await self.dev.close()
 
     def target(self, where) -> Target:
-        return where if isinstance(where, Target) else self.deck.resolve(where)
+        return (
+            where if isinstance(where, Target) else self.deck.resolve(where, self.racks)
+        )
+
+    # ------------------------------------------------------------ the deck now
+    def set_rack(self, bay: int, rack: str | RackType | None) -> None:
+        """Say which rack stands in `bay` now (a rack type, its name, or None for no rack)."""
+        self.deck.bay(bay)
+        self.racks[bay] = (
+            rack if rack is None or isinstance(rack, RackType) else rack_type(rack)
+        )
+
+    def tallest_top(self) -> float:
+        """The top of the tallest thing that may stand on the deck: every rack with its vials (whether or not a
+        well is filled), and the vials set down in the stations."""
+        tops = [0.0]
+        for rack in self.racks.values():
+            if rack is not None:
+                tops.append(max(rack.rack_height, rack.vial_top))
+        tops += [v.length for v in self.in_station.values()]
+        return max(tops)
+
+    def hang(self, vial: VialType | None = None) -> float:
+        """How far a vial (default: the one held) reaches below the gripper tip when gripped."""
+        vial = vial or self.held
+        return 0.0 if vial is None else vial.length - self.deck.grip_depth
+
+    def travel_z(self, vial: VialType | None = None) -> float:
+        """The height to travel at: the carried vial (default: the one held) clears the tallest thing on the
+        deck. InvalidRequest when that is above what the arm reaches."""
+        vial = vial or self.held
+        z = max(
+            self.deck.safe_z,
+            self.tallest_top() + self.deck.clearance_margin + self.hang(vial),
+        )
+        if z > self.deck.max_z:
+            what = f"a {vial.name}" if vial else "the gripper"
+            raise InvalidRequest(
+                f"carrying {what} over the deck needs {z:g} mm of height; the arm reaches {self.deck.max_z:g}"
+            )
+        return z
+
+    def work_z(self, t: Target, vial: VialType | None) -> float:
+        """How low to go at `t` for `vial`: a rack well's from its rack; a station's so the vial stands on the deck
+        (its top `grip_depth` above the tip)."""
+        if t.kind == "station" and not t.docks and vial is not None:
+            return vial.length - self.deck.grip_depth
+        return t.work_z
 
     def forget_position(self) -> None:
         """Call after a failed command: the arm may have stopped anywhere, so lift before the next move."""
@@ -71,10 +126,22 @@ class Workcell:
         await self.arm.enable()
         await self._read_pose()
 
+    async def home_from_anywhere(self) -> Target:
+        """Go home from wherever the arm stands, without trusting what is said about the deck: rise to the highest
+        the arm reaches, travel there, then come down. For the start, before anyone has said what stands where,
+        and after a fault, when the arm may have stopped anywhere."""
+        await self._read_pose()
+        top = self.deck.max_z
+        await self.arm.move(*self.xy, top)
+        await self.arm.move(*self.deck.home[:2], top)
+        await self.arm.sync()
+        self.xy, self.z = tuple(self.deck.home[:2]), top
+        return await self.go("home")
+
     async def go(self, where) -> Target:
-        """Lift where we are, travel at safe height, wait until there."""
+        """Lift where we are, travel at the height that clears the deck, wait until there."""
         t = self.target(where)
-        safe = self.deck.safe_z
+        safe = self.travel_z()
         if self.xy is None:
             await self._read_pose()
         if t.xy != self.xy or self.z != safe:
@@ -94,13 +161,38 @@ class Workcell:
             self.z = z
 
     async def down(self) -> None:
-        """Lower to the working height of the current place (dock height in a docking well)."""
+        """Lower to the working height of the current place for the vial in hand, or the one standing there."""
         if self.at is None:
             raise OperationError("move somewhere first")
-        await self._to_z(self.at.work_z)
+        await self._to_z(self.work_z(self.at, self.held or self._vial_at(self.at)))
 
     async def up(self) -> None:
-        await self._to_z(self.deck.safe_z)
+        await self._to_z(self.travel_z())
+
+    def _vial_at(self, t: Target) -> VialType | None:
+        """The vial that stands at `t`: a rack well's is its rack's, a station's the one set down there (the
+        default rack's vial when the controller did not set it down itself)."""
+        if t.rack is not None:
+            return t.rack.vial
+        if t.kind == "station":
+            return self.in_station.get(
+                t.name, self.deck.bays[min(self.deck.bays)].rack.vial
+            )
+        return None
+
+    def _check_fits(self, t: Target, vial: VialType) -> None:
+        """InvalidRequest when `vial` does not fit the well at `t`."""
+        if t.kind == "station":
+            widest = self.deck.station_limits.get(t.name, 0.0)
+            if vial.diameter > widest:
+                raise InvalidRequest(
+                    f"a {vial.name} ({vial.diameter:g} mm) does not fit the {t.name}, which takes up to {widest:g} mm"
+                )
+        elif t.rack is not None and vial.diameter > t.rack.max_vial_diameter:
+            raise InvalidRequest(
+                f"a {vial.name} ({vial.diameter:g} mm) does not fit {t.name}, a {t.rack.name} well "
+                f"(up to {t.rack.max_vial_diameter:g} mm)"
+            )
 
     async def grip(self) -> bool:
         """Close the gripper; True when it holds a vial."""
@@ -131,14 +223,20 @@ class Workcell:
             return t
         if await self.arm.holding():
             raise OperationError("already holding a vial")
+        vial = self._vial_at(t)
+        self.travel_z(vial)  # refused before moving if the arm cannot carry it
         await self.go(t)
         await self.arm.grip(False)
-        await self._to_z(t.work_z)
+        await self._to_z(self.work_z(t, vial))
         held = await self.grip()
+        if held:
+            self.held = vial
+            self.in_station.pop(t.name, None)
         await self.up()
         if not held:
             raise GripperEmpty(f"no vial picked at {t.name}")
         if not await self.arm.holding():
+            self.held = None
             raise VialLost(f"vial slipped out while lifting from {t.name}")
         return t
 
@@ -148,11 +246,16 @@ class Workcell:
         t = self.target(where)
         if not await self.arm.holding():
             raise OperationError("not holding a vial")
+        vial = self.held or self._vial_at(t)
+        self._check_fits(t, vial)  # refused before moving
         await self.go(t)
-        await self._to_z(t.work_z)
+        await self._to_z(self.work_z(t, vial))
         if t.docks:
             return t
         await self.release()
+        self.held = None
+        if t.kind == "station":
+            self.in_station[t.name] = vial
         await self.up()
         return t
 

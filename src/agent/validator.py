@@ -4,13 +4,21 @@ The schema (spec.py) only guarantees that a spec is well formed: known steps, on
 destination that fits its source. What the cell can do is not written in the agent; the validator reads the cell's
 capability model (through the inventory) and checks the spec against it first:
 
-  - every bay is a bay of the cell, and every row, column and well exists in the rack standing in its bay;
+  - every bay is a bay of the cell, and every row, column and well exists in the rack standing in its bay (the
+    rack type the person said stands there);
   - every step is built on an operation the cell offers, and a step's field named like one of that operation's
     parameters (heat: celsius) is within the declared limits, in rules too;
   - a rule or route tests a value an earlier step of its process measures (a result its operation declares, or
-    read), with a comparison that fits the value's declared type; no two vials go into the same well.
+    read), with a comparison that fits the value's declared type; no two vials go into the same well;
+  - each vial fits where the plan sends it: the well of every station a step uses, and the destination racks
+    (the vial is the source rack type's, its width against the widest each station or rack takes).
 
-Then the deck, what would go wrong on the hardware now:
+The deck is what the person said (`spec.racks`: each bay's rack type and, when they said it, which wells hold
+vials, from the request or the window's rack dialog): the cell cannot see its racks. Every bay a plan uses has to be
+described. Where the vials were not described, every well the plan names is taken to hold one; a deck that differs
+from what was said shows when the arm gets there (an empty grip, a collision) and fails the run there.
+
+Then the deck, as described, what would go wrong on the hardware:
 
   errors (the plan cannot run)                     warnings (it can, but a person should know)
   - a source or destination bay has no rack        - some wells of a source row are empty: those are
@@ -27,7 +35,7 @@ Then the deck, what would go wrong on the hardware now:
 A destination well may hold a vial now if the plan moves that vial out: a chain (A1 -> B1 while B1 -> C1)
 runs because Orca does not put a vial into a well until the vial there has been picked. A cycle (A1 -> H1
 while H1 -> A1) cannot: one vial of it has to wait somewhere else first. The agent names those places
-(`spec.transit`, free wells it found with rack_inventory); the validator checks them and assigns one to each
+(`spec.transit`, wells the person said are free); the validator checks them and assigns one to each
 cycle.
 
 A process with routes decides each vial's destination while it runs, so every well a vial may end in (each
@@ -85,17 +93,25 @@ class Report:
 
 def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
     cell = Capabilities.from_dict(inventory.capabilities())
-    report = Report(racks=cell.racks())
+    types = cell.rack_types()
+    report = Report(racks=cell.racks())  # the declared racks, until the person says
+    said = {r.bay: r for r in spec.racks}
+    _check_said(spec, report, types)
+    if not report.ok:
+        return report  # the checks below need a known rack in every bay
+    for bay, r in said.items():
+        report.racks[bay] = types[r.rack_type]
+
+    def rack(bay: int) -> dict:
+        """What the person said stands in `bay`: "occupied" is None when they did not say which wells hold vials."""
+        r = said.get(bay)
+        return {"present": r is not None, "occupied": None if r is None else r.wells}
+
     _check_cell(spec, cell, report)
     if not report.ok:
         return report  # the deck checks below need bays and wells that exist
+    _check_fit(spec, cell, report)
     racks = report.racks
-    maps = {}
-
-    def rack(bay: int) -> dict:
-        if bay not in maps:
-            maps[bay] = inventory.rack(bay)
-        return maps[bay]
 
     taken_from: dict[
         Place, str
@@ -121,7 +137,10 @@ def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
         if not rack(dst.bay)["present"]:
             report.errors.append(f"{p.id}: bay {dst.bay} has no rack to put vials into")
             continue
-        occupied = set(rack(src.bay)["occupied"])
+        stated = rack(src.bay)["occupied"]
+        # Vials nobody described: every well the process names is taken to hold one (an empty one shows as an
+        # empty grip when the arm gets there).
+        occupied = set(stated) if stated is not None else set(racks[src.bay].wells())
 
         vials = []
         for group, group_wells in src.groups(
@@ -163,7 +182,7 @@ def validate(spec: WorkflowSpec, inventory: Inventory) -> Report:
     for p, moves in checked:
         if p.routes:
             continue  # checked with its routes below
-        dst_taken = set(rack(p.destination.bay)["occupied"])
+        dst_taken = set(rack(p.destination.bay)["occupied"] or ())
         blocked = [
             d
             for s, d in moves
@@ -265,6 +284,81 @@ def _check_cell(spec: WorkflowSpec, cell: Capabilities, report: Report) -> None:
             wells_fit(f"transit well {t.describe()}", t.bay, wells=[t.well])
 
 
+def bays_used(spec: WorkflowSpec, with_stated: bool = True) -> list:
+    """Every bay the spec names: sources, destinations, routes, transit wells and (`with_stated`) stated racks."""
+    bays = []
+    for p in spec.processes:
+        bays += [p.source.bay, p.destination.bay] + [r.then.bay for r in p.routes]
+    bays += [t.bay for t in spec.transit]
+    if with_stated:
+        bays += [r.bay for r in spec.racks]
+    return list(dict.fromkeys(bays))
+
+
+def _check_said(spec: WorkflowSpec, report: Report, types: dict) -> None:
+    """Every bay the plan uses has a rack the person described (its type, and maybe which wells hold vials), and
+    what they said makes sense: a rack type the cell knows, wells that rack has, one entry per bay."""
+    errors, seen = report.errors, set()
+    for said in spec.racks:
+        where = f"bay {said.bay}"
+        if said.bay in seen:
+            errors.append(f"{where} is described twice in racks")
+        seen.add(said.bay)
+        if said.bay not in report.racks:
+            errors.append(f"racks names {where}, which the cell does not have")
+            continue
+        if said.rack_type not in types:
+            errors.append(
+                f"{where}: {said.rack_type} is not a rack type the cell knows ({', '.join(types)})"
+            )
+            continue
+        bad = []
+        for w in said.wells or ():
+            try:
+                types[said.rack_type].parse(w)
+            except ValueError:
+                bad.append(w)
+        if bad:
+            errors.append(
+                f"{where}: a {said.rack_type} rack has no well {', '.join(bad)}"
+            )
+    unsaid = [
+        b
+        for b in bays_used(spec, with_stated=False)
+        if b in report.racks and b not in seen
+    ]
+    if unsaid:
+        errors.append(
+            f"nobody has said what stands in bay(s) {', '.join(map(str, unsaid))}: the cell cannot see its racks, "
+            "so the person has to say (the rack type, and which wells hold vials)"
+        )
+
+
+def _check_fit(spec: WorkflowSpec, cell: Capabilities, report: Report) -> None:
+    """Each process's vial (its source rack type's) fits every station its steps use and every rack it may end in."""
+    stations = cell.deck.get("stations", {})
+    for p in spec.processes:
+        vial = report.racks[p.source.bay].vial
+        what = f"a {vial.name} ({vial.diameter:g} mm, from bay {p.source.bay})"
+        for i, step in enumerate(p.steps):
+            op = cell.operations.get(step.op)
+            device = cell.devices.get(op.uses) if op else None
+            station = device.station if device else None
+            widest = stations.get(station, {}).get("max_vial_diameter")
+            if widest is not None and vial.diameter > widest:
+                report.errors.append(
+                    f"{p.id}: step {i} ({step.op}): {what} does not fit the {station}, which takes up to "
+                    f"{widest:g} mm"
+                )
+        for dst in [p.destination] + [r.then for r in p.routes]:
+            rack = report.racks[dst.bay]
+            if vial.diameter > rack.max_vial_diameter:
+                report.errors.append(
+                    f"{p.id}: {what} does not fit bay {dst.bay}'s {rack.name} rack, whose wells take up to "
+                    f"{rack.max_vial_diameter:g} mm"
+                )
+
+
 def _check_condition(where: str, when: Condition, measured: dict, errors: list) -> None:
     """A rule or route tests a value its process measures before it, with a comparison that fits its type."""
     if when.value not in measured:
@@ -319,7 +413,7 @@ def _check_routes(
                     != source  # another vial's destination
                     or claimed.get(place, source) != source
                 )  # another routed vial's option
-                if place[1] in rack(place[0])["occupied"]:
+                if place[1] in (rack(place[0])["occupied"] or ()):
                     taken.append(place)
                 elif someone_else:
                     shared.append(place)
@@ -375,7 +469,7 @@ def _check_transit(
                 f"transit well {t.describe()} is a source or destination of the plan; pick a well "
                 f"the plan does not use"
             )
-        elif t.well in rack(t.bay)["occupied"]:
+        elif t.well in (rack(t.bay)["occupied"] or ()):
             report.errors.append(
                 f"transit well {t.describe()} holds a vial; pick a free well"
             )
@@ -394,7 +488,7 @@ def _check_transit(
         report.errors.append(
             f"{len(loops)} set(s) of moves form a cycle ({shown}{more}): each needs a free "
             f"transit well where one vial waits; add {len(loops) - len(spec.transit)} more to "
-            f"transit, free wells (rack_inventory) that the plan does not use"
+            f"transit, wells the person said are free that the plan does not use"
         )
         return
     if report.ok:

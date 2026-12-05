@@ -21,6 +21,7 @@ from plr_simulator_drivers import (  # noqa: E402
     WorkcellCodeReader,
     WorkcellHeater,
 )
+from simulator.world import vial_code  # noqa: E402
 from simulator import Simulator, Timing  # noqa: E402
 
 FREE = {
@@ -146,7 +147,14 @@ def test_a_no_read_is_none_as_in_pylabrobots_scanner_drivers():
         reader = WorkcellCodeReader("127.0.0.1", ports["scanner"])
         await reader.setup()
         barcode = await reader.scan_barcode()
-        assert (barcode.data, barcode.position_on_resource) == ("RACK001-A1", "bottom")
+        expected = vial_code(
+            sim.world.seed, "RACK001", "A1"
+        )  # 10 random digits and a check digit
+        assert (barcode.data, barcode.symbology, barcode.position_on_resource) == (
+            expected,
+            "Code 128 (Subset B and C)",
+            "front",
+        )
         sim.admin({"cmd": "inject", "fault": "scanner_noread", "count": 1})
         assert await reader.scan_barcode() is None
         await reader.stop()

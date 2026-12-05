@@ -25,7 +25,8 @@ from controller.api import serve  # noqa: E402
 from controller.cell import capabilities  # noqa: E402
 from controller.deck import Deck  # noqa: E402
 from controller.labware import SBS96  # noqa: E402
-from simulator import Simulator, Timing  # noqa: E402
+from simulator import Simulator, Timing
+from simulator.world import vial_code  # noqa: E402  # noqa: E402
 
 DECLARED = capabilities()  # what the controller publishes
 RACKS = {bay: SBS96 for bay in range(1, 9)}  # the racks a plan has standing in the bays
@@ -130,7 +131,9 @@ def test_a_vial_goes_through_every_instrument_and_ends_in_bay_8():
         arm = d["arm"]
         await arm.pick_at_coords(at("bay3_C1"))
         await arm.place_at_coords(at("scanner"))
-        assert (await d["scanner"].run("scan"))["code"] == "RK-3-C1"
+        assert (await d["scanner"].run("scan"))["code"] == vial_code(
+            sim.world.seed, "RK-3", "C1"
+        )
         await arm.pick_at_coords(at("scanner"))
         await arm.place_at_coords(at("balance"))
         assert (await d["balance"].run("weigh"))["grams"] > 0

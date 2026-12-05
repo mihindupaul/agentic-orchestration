@@ -1,11 +1,12 @@
-"""Where the agent's plain code learns the cell: what it can do (its capability model) and which wells hold vials.
+"""Where the agent's plain code learns the cell: what it can do (its capability model).
 
-The planner never assumes what the cell is or what is on the deck; it asks. Two sources answer the same questions:
+The planner never assumes what the cell is; it asks. What stands on the deck (rack types, vials) is not something
+the cell can see: the person says it, in the request or in the window's rack dialog, and it travels in the plan
+(`spec.racks`). Two sources answer what the cell is:
 
-  ControllerInventory  the live answer, from the workcell controller service (`make ctl`), which in turn asks the
-                       simulator. This is what the agent uses for real.
-  DemoInventory        a fixed answer (the controller's `DemoCell`: full racks in bays 2 and 3, bay 8 empty), for
-                       trying the agent without the controller running, and for tests.
+  ControllerInventory  the live answer, from the workcell controller service (`make ctl`).
+  DemoInventory        the controller's declaration with no hardware behind it (`DemoCell`), for trying the agent
+                       without the controller running, and for tests.
 """
 
 from __future__ import annotations
@@ -19,44 +20,27 @@ class Inventory(Protocol):
         """The cell's capability model, as the controller publishes it (controller/capabilities.py)."""
         ...
 
-    def rack(self, bay: int) -> dict:
-        """{"bay": n, "present": bool, "occupied": ["A1", ...]}"""
-        ...
-
 
 class DemoInventory:
-    """The demo deck, fixed: the controller's `DemoCell` (full racks in bays 2 and 3, an empty rack in bay 8),
-    or the `racks` given ({bay: [wells]}). The demo MCP endpoint serves the same `DemoCell`."""
+    """The controller's declaration, no hardware behind it (`DemoCell`). The demo MCP endpoint serves the same."""
 
-    def __init__(self, racks: dict | None = None):
+    def __init__(self):
         from controller.cell import DemoCell
 
-        self.cell = DemoCell(racks)
+        self.cell = DemoCell()
 
     def capabilities(self) -> dict:
         return self.cell.capabilities()
 
-    def rack(self, bay: int) -> dict:
-        r = self.cell.rack(bay)
-        return {"bay": r["bay"], "present": r["present"], "occupied": r["occupied"]}
-
 
 class ControllerInventory:
-    """Asks the workcell controller service, which asks the simulator (rack maps are a simulator feature)."""
+    """Asks the workcell controller service."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 8700):
         self.host, self.port = host, port
 
     def capabilities(self) -> dict:
         return asyncio.run(self._call("capabilities"))["capabilities"]
-
-    def rack(self, bay: int) -> dict:
-        reply = asyncio.run(self._call("rack_map", bay=bay))
-        return {
-            "bay": reply["bay"],
-            "present": reply["present"],
-            "occupied": reply["occupied"],
-        }
 
     async def _call(self, cmd: str, **kw) -> dict:
         from controller.api import ControllerClient
