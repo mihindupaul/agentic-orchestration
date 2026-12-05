@@ -212,7 +212,14 @@ def plan_workflow(
     agent = Agent(
         make_model(model, api_key, ollama_url),
         system_prompt=SYSTEM_PROMPT,
-        tools=make_tools(inventory, box, ask_rack),
+        tools=make_tools(
+            inventory,
+            box,
+            ask_rack,
+            words="\n".join(
+                [t["content"] for t in history or [] if t["role"] == "user"] + [request]
+            ),
+        ),
         toolsets=[cell],
         model_settings=SETTINGS,
     )

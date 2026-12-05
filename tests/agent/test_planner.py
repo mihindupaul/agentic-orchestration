@@ -997,3 +997,34 @@ def test_a_bay_already_answered_about_is_never_asked_about_again():
     tools["ask_rack_setup"](8, "What is in bay 8?")
     assert "already said what stands" in tools["ask_rack_setup"](8, "And bay 8?")
     assert shown == ["select", "setup"]  # one dialog per bay
+
+
+def test_the_ais_rack_type_guess_reaches_the_dialog_only_if_the_person_named_it():
+    """The AI suggests sbs24 for bay 3: the dialog gets it only when the person's words name it ("24-position",
+    "sbs24"); otherwise it opens with no rack type chosen."""
+    from agent.tools import named_in
+
+    seen = []
+    catalog = DemoInventory().capabilities()["deck"]["rack_types"]
+
+    def tools(said):
+        return {
+            t.name: t.function
+            for t in make_tools(
+                DemoInventory(),
+                PlanBox(),
+                ask_rack=lambda q: seen.append(q) or None,
+                words=said,
+            )
+        }
+
+    tools("heat the vials in bay 3")["ask_rack_setup"](3, "What is in bay 3?", "sbs24")
+    assert seen[-1]["rack_type"] is None  # never named: undefined
+    tools("bay 3 has a 24-position rack")["ask_rack_setup"](3, "Which vials?", "sbs24")
+    assert seen[-1]["rack_type"] == "sbs24"
+    assert named_in("sbs24", "an SBS24 rack", catalog) and named_in(
+        "sbs96", "a 96 well plate", catalog
+    )
+    assert not named_in(
+        "sbs24", "24 vials in bay 4", catalog
+    )  # a count of vials is not a rack type

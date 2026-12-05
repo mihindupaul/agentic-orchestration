@@ -1360,8 +1360,11 @@ class RackSetupDialog(QDialog):
                 name,
             )
         guess = question.get("rack_type")
-        if guess in self.types:
+        if guess in self.types:  # named in the conversation: open with it chosen
             self.kind.setCurrentIndex(list(self.types).index(guess))
+        else:  # nobody named it: nothing is chosen for the person
+            self.kind.insertItem(0, "— choose the rack type —", None)
+            self.kind.setCurrentIndex(0)
         # choosing vials in a bay already described: its rack is what was said; otherwise the person says it here
         self.kind.setEnabled(
             not (choosing and guess in self.types and known is not None)
@@ -1390,6 +1393,7 @@ class RackSetupDialog(QDialog):
             accepted=self.accept,
             rejected=self.reject,
         )
+        self.ok = done.button(QDialogButtonBox.Ok)
         layout = QVBoxLayout(self)
         # The AI's question, first and prominent: the dialog opens in the middle of a conversation, so the person
         # sees at once what is being asked and about which bay.
@@ -1448,12 +1452,22 @@ class RackSetupDialog(QDialog):
                 )  # off the dialog now, not only when the deletion runs
                 item.widget().deleteLater()
         self.buttons = {}
+        self.headers = {}
+        if self.rack_type() is None:  # no rack type yet: no grid, and nothing to answer
+            self.ok.setEnabled(False)
+            self._update_count()
+            return
+        placeholder = self.kind.findData(None)
+        if placeholder >= 0:  # a rack type is chosen: the placeholder has done its job
+            self.kind.blockSignals(True)
+            self.kind.removeItem(placeholder)
+            self.kind.blockSignals(False)
+        self.ok.setEnabled(True)
         t = self.types[self.rack_type()]
         letters = "ABCDEFGHIJKLMNOP"[: t["rows"]]
         size = max(26, min(48, 360 // max(t["cols"], 1)))  # fewer wells, bigger buttons
         # Row letters and column numbers are buttons too: a click fills that row or column, or empties it when it
         # is full already.
-        self.headers = {}
         for col in range(t["cols"]):
             head = self._header(str(col + 1), [f"{r}{col + 1}" for r in letters], size)
             self.grid.addWidget(head, 0, col + 1)
@@ -1520,7 +1534,9 @@ class RackSetupDialog(QDialog):
         self._set(lambda on: not on)
 
     def _update_count(self) -> None:
-        if self.available is None:
+        if self.rack_type() is None:
+            self.count.setText("choose the rack type first")
+        elif self.available is None:
             what = "picked" if self.purpose == "select" else "wells"
             self.count.setText(f"{len(self.selected())} of {len(self.buttons)} {what}")
         else:

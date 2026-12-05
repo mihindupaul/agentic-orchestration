@@ -1042,8 +1042,8 @@ def test_the_rack_dialog_offers_every_rack_type_and_a_grid_of_wells(window):
     assert len(d.buttons) == 6 and d.selected() == []
     unknown = RackSetupDialog(_rack_question(rack_type=None, wells=None), w)
     assert (
-        unknown.rack_type() == "sbs96" and unknown.selected() == []
-    )  # no guess: the first type, empty
+        unknown.rack_type() is None and unknown.selected() == []
+    )  # nothing chosen for the person
 
 
 def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
@@ -1210,3 +1210,24 @@ def test_a_dialog_wider_than_the_window_stays_on_the_screen(window):
     app.processEvents()
     assert wide.frameGeometry().left() >= screen.left()
     assert wide.frameGeometry().right() <= screen.right()
+
+
+def test_a_rack_type_nobody_named_opens_undefined_and_must_be_chosen(window):
+    """No rack type named in the conversation: the dialog opens with none chosen, no grid, and OK disabled; choosing
+    one draws its grid, enables OK and drops the placeholder. A named one opens chosen."""
+    from agent.ui import RackSetupDialog
+
+    w, app = window
+    d = RackSetupDialog(_rack_question(rack_type=None, wells=None), w)
+    assert d.rack_type() is None and d.buttons == {} and not d.ok.isEnabled()
+    assert d.kind.itemText(0) == "— choose the rack type —"
+    assert d.count.text() == "choose the rack type first"
+    d.kind.setCurrentIndex(d.kind.findData("sbs24"))
+    assert d.rack_type() == "sbs24" and len(d.buttons) == 24 and d.ok.isEnabled()
+    assert d.kind.findData(None) == -1  # the placeholder is gone
+    named = RackSetupDialog(_rack_question(rack_type="sbs24"), w)
+    assert (
+        named.rack_type() == "sbs24"
+        and named.ok.isEnabled()
+        and named.kind.findData(None) == -1
+    )

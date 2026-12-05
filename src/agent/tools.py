@@ -61,12 +61,32 @@ class PlanBox:
 RackAsker = Callable[[dict], dict | None]
 
 
+def named_in(rack_type: str | None, words: str, catalog: dict) -> bool:
+    """Whether the person's `words` name `rack_type`: by its name ("sbs24") or its number of positions ("24-position",
+    "24 position", "24-well", "24 well")."""
+    if not rack_type or rack_type not in catalog:
+        return False
+    text = words.lower()
+    t = catalog[rack_type]
+    n = t["rows"] * t["cols"]
+    return rack_type.lower() in text or any(
+        f"{n}{sep}{kind}" in text
+        for sep in ("-", " ", "")
+        for kind in ("position", "well", "place")
+    )
+
+
 def make_tools(
-    inventory: Inventory, box: PlanBox, ask_rack: RackAsker | None = None
+    inventory: Inventory,
+    box: PlanBox,
+    ask_rack: RackAsker | None = None,
+    words: str = "",
 ) -> list:
     """Build the agent's own tools. They close over `inventory` (where the validator reads the deck), `box`
     (where the result goes) and `ask_rack` (how to ask the person about a bay; None when no one can be asked that
-    way), so the same functions work against the live controller or the demo deck, in the window or not."""
+    way), so the same functions work against the live controller or the demo deck, in the window or not. `words` is
+    everything the person has said in the conversation: a rack type the AI suggests for a dialog is kept only if
+    those words name it, otherwise the dialog opens with none chosen."""
 
     def submit_workflow(spec: WorkflowSpec) -> str:
         """Hand in the finished workflow spec. Call it once, when the plan is complete and every bay it uses has
@@ -156,6 +176,10 @@ def make_tools(
         if earlier:  # the person has said their word on this bay: never ask twice
             return earlier
         catalog = inventory.capabilities()["deck"]["rack_types"]
+        if not named_in(rack_type, words, catalog):
+            rack_type = (
+                None  # nobody named it: the person chooses, nothing is chosen for them
+            )
         answer = ask_rack(
             {
                 "purpose": "setup",
