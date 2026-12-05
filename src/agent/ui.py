@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QFormLayout,
     QHeaderView,
@@ -99,6 +100,9 @@ class PlanWorker(QThread):
     tool_call = Signal(str)
     planned = Signal(object)
     failed = Signal(str)
+    # The AI asks the person about a bay: the window shows the rack dialog on its own thread and writes the answer
+    # into the dict ("answer"); connected blocking, so the planner waits here until the person has answered.
+    ask_rack = Signal(object)
 
     def __init__(
         self,
@@ -109,15 +113,24 @@ class PlanWorker(QThread):
         api_key: str = "",
         ollama_url: str = "",
         mcp_url: str | None = None,
+        answers: dict | None = None,
     ):
         super().__init__()
         self.request, self.inventory, self.history = request, inventory, history
+        self.answers = (
+            answers  # what the person said in the dialogs earlier in the conversation
+        )
         self.model, self.api_key, self.ollama_url = model, api_key, ollama_url
         self.mcp_url = mcp_url
 
     def run(self) -> None:
         def show(name: str, args: dict) -> None:
             self.tool_call.emit(f"{name}({json.dumps(args)[:90]})")
+
+        def ask(question: dict) -> dict | None:
+            box = dict(question)
+            self.ask_rack.emit(box)  # returns once the window has answered
+            return box.get("answer")
 
         try:
             self.planned.emit(
@@ -130,6 +143,8 @@ class PlanWorker(QThread):
                     ollama_url=self.ollama_url or None,
                     mcp_url=self.mcp_url,
                     on_tool_call=show,
+                    ask_rack=ask,
+                    answers=self.answers,
                 )
             )
         except PlanningError as exc:
@@ -519,9 +534,11 @@ class Window(QMainWindow):
         self.result = self.report = self.planner = self.runner = None
         self.demo_mcp = None  # the demo deck's MCP endpoint, once the demo deck has been planned against
         self.conversation: list = []  # the turns so far, to continue with an answer
+        self.answers: dict = {}  # what the person said in the dialogs so far in this conversation
         self.activity: list = []  # what the conversation view shows, in order: (kind, text)
         self.plans: list = []  # each confirmed plan of the conversation, in order
         self.abandoned: list = []  # planners of conversations left while the AI was working
+        self.closing = False  # the window is closing: no more dialogs
         self.rows: dict[str, int] = {}
 
         # The window walks through two steps, one page at a time, with a step bar on top:
@@ -649,7 +666,17 @@ class Window(QMainWindow):
         def centre() -> None:
             frame = dialog.frameGeometry()
             frame.moveCenter(self.frameGeometry().center())
-            dialog.move(frame.topLeft())
+            screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+            # a dialog wider or taller than the window must not hang off the screen's edge
+            x = min(
+                max(frame.left(), screen.left()),
+                max(screen.left(), screen.right() - frame.width()),
+            )
+            y = min(
+                max(frame.top(), screen.top()),
+                max(screen.top(), screen.bottom() - frame.height()),
+            )
+            dialog.move(x, y)
 
         dialog.adjustSize()
         centre()
@@ -813,6 +840,19 @@ class Window(QMainWindow):
         return self.demo_mcp.url
 
     def closeEvent(self, event) -> None:
+        """Closing the window ends its threads first: a QThread destroyed while it runs aborts the whole process.
+        A run is asked to stop (Orca aborts it); the planner, the driver-layer build and planners of left
+        conversations are only ever waiting on the network, so they are given a moment, then ended."""
+        self.closing = True  # a rack question arriving now gets no dialog
+        if self.runner is not None and self.runner.isRunning():
+            self.runner.stop()
+        workers = [self.runner, self.planner, self.layer_worker, *self.abandoned]
+        for worker in workers:
+            if worker is not None and worker.isRunning():
+                worker.wait(3000)
+                if worker.isRunning():
+                    worker.terminate()
+                    worker.wait(1000)
         if self.demo_mcp is not None:
             self.demo_mcp.stop()
         super().closeEvent(event)
@@ -836,6 +876,7 @@ class Window(QMainWindow):
         self.message.setFocus()
         self._chat_buttons(not self.planning())
         self.conversation, self.result, self.report = [], None, None
+        self.answers = {}
         self.reply.clear()
         self.activity, self.plans = [], []
         self.message.setPlaceholderText(FIRST_MESSAGE_HINT)
@@ -913,15 +954,41 @@ class Window(QMainWindow):
             text,
             self._inventory(),
             history=self.conversation,
+            answers=self.answers,
             model=model,
             api_key=key,
             ollama_url=self.settings.saved_ollama_url(),
             mcp_url=self._mcp_url(),
         )
         self.planner.tool_call.connect(self.tool_called)
+        self.planner.ask_rack.connect(self.answer_rack, Qt.BlockingQueuedConnection)
         self.planner.planned.connect(self.planned)
         self.planner.failed.connect(self.planning_failed)
         self.planner.start()
+
+    def answer_rack(self, box: dict) -> None:
+        """The AI asks which rack stands in a bay and which wells hold vials: show the rack dialog and put the
+        person's answer into `box` (nothing when they cancel). Runs on the window's thread; the planner waits."""
+        if self._from_abandoned() or self.closing:
+            return
+        dialog = RackSetupDialog(box, self)
+        if self.show_centered(dialog) != QDialog.Accepted:
+            self.activity.append(("you", f"(no answer about bay {box['bay']})"))
+            return
+        box["answer"] = answer = dialog.answer()
+        wells = answer["wells"]
+        shown = ", ".join(wells[:12]) + (" ..." if len(wells) > 12 else "")
+        if box.get("purpose") == "select":  # a choice of vials, not what the rack holds
+            said = f"work on {len(wells)} vial(s) of bay {box['bay']}" + (
+                f": {shown}" if wells else ""
+            )
+        else:
+            said = (
+                f"bay {box['bay']} holds a {answer['rack_type']} rack with {len(wells)} vial(s)"
+                + (f" ({shown})" if wells else "")
+            )
+        self.activity.append(("you", said))
+        self._show_conversation(planning=True)
 
     def _cannot_plan(self, message: str) -> None:
         self.activity.append(("failed", message))
@@ -951,6 +1018,7 @@ class Window(QMainWindow):
             result.report,
             result.conversation,
         )
+        self.answers = getattr(result, "answers", None) or self.answers
         self.activity.append(
             ("plan" if result.ready else "ai", result.reply)
         )  # "plan": a confirmed plan
@@ -1226,6 +1294,246 @@ class Window(QMainWindow):
         )
 
 
+# A well button: light and quiet when empty, a strong green with bold white text when it holds a vial, the same in
+# light and dark mode so a filled well is never mistaken for an empty one.
+WELL_STYLE = """
+QPushButton { background: #eceff1; color: #455a64; border: none; border-right: 1px solid #b0bec5;
+              border-bottom: 1px solid #b0bec5; margin: 0; padding: 0; }
+QPushButton:hover { background: #c8e6c9; }
+QPushButton:checked { background: #2e7d32; color: white; font-weight: bold; border-right: 1px solid #1b5e20;
+                      border-bottom: 1px solid #1b5e20; }
+QPushButton:disabled { background: #fafafa; color: #cfd8dc; }
+QPushButton[edge_top="true"] { border-top: 1px solid #b0bec5; }
+QPushButton[edge_left="true"] { border-left: 1px solid #b0bec5; }
+"""
+# The AI's question at the top of the rack dialog: a blue banner with dark text, the same in light and dark mode.
+QUESTION_STYLE = """
+QLabel { background: #e3f2fd; color: #0d47a1; border: 2px solid #1e88e5; border-radius: 6px; padding: 10px; }
+"""
+# A row or column header: plain text that tints green under the pointer, to show it can be clicked.
+HEADER_STYLE = """
+QPushButton { border: none; font-weight: bold; margin: 0; padding: 0; }
+QPushButton:hover { background: #c8e6c9; color: #1b5e20; }
+"""
+
+
+class RackSetupDialog(QDialog):
+    """A bay's rack as a grid of wells to click, for one of two questions (`purpose`), which mean different things:
+
+      setup   what stands in the bay (`ask_rack_setup`): the person picks the rack type and the wells holding a
+              vial. The answer is the rack's contents: the deck a plan relies on (the cell cannot see it).
+      select  which of the bay's vials to work on (`ask_vial_selection`): the rack type is fixed and only wells
+              holding a vial can be picked. The answer is a choice, not the rack's contents.
+
+    A drop-down shows the rack type; the grid shows its wells, A1 at the top left, one button per well, green when
+    picked. A row letter or column number picks or clears that row or column; Select all, Select none and Invert
+    act on many at once (in select mode, only on wells holding a vial)."""
+
+    def __init__(self, question: dict, parent=None):
+        super().__init__(parent)
+        bay = question["bay"]
+        self.purpose = question.get("purpose", "setup")
+        choosing = self.purpose == "select"
+        # select: only these wells (the ones holding a vial) can be picked; setup: any well
+        known = question.get(
+            "available"
+        )  # the wells known to hold a vial; None: nobody said
+        self.available = (
+            {w.upper() for w in known} if choosing and known is not None else None
+        )
+        self.setWindowTitle(
+            f"Bay {bay}: " + ("choose vials" if choosing else "rack and vials")
+        )
+        # name -> the rack type as the cell publishes it, the most wells first (96, 54, ... 6)
+        self.types = dict(
+            sorted(
+                question["rack_types"].items(),
+                key=lambda kv: -kv[1]["rows"] * kv[1]["cols"],
+            )
+        )
+        self.buttons: dict = {}  # well name -> its button, for the rack type shown
+        self.kind = QComboBox()
+        for name, t in self.types.items():
+            vial = t["vial"]
+            self.kind.addItem(
+                f"{name}: {t['rows']} x {t['cols']}, {vial['name']} ({vial['diameter']:g} mm)",
+                name,
+            )
+        guess = question.get("rack_type")
+        if guess in self.types:
+            self.kind.setCurrentIndex(list(self.types).index(guess))
+        # choosing vials in a bay already described: its rack is what was said; otherwise the person says it here
+        self.kind.setEnabled(
+            not (choosing and guess in self.types and known is not None)
+        )
+        self.grid_box = QWidget()
+        self.grid = QGridLayout(self.grid_box)
+        self.grid.setSpacing(0)  # wells side by side, like the rack
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSizeConstraint(
+            QGridLayout.SetFixedSize
+        )  # the grid keeps its size, not the dialog's
+        self.count = QLabel()
+        tools = QHBoxLayout()
+        for text, action in (
+            ("Select all", self.select_all),
+            ("Select none", self.select_none),
+            ("Invert", self.invert),
+        ):
+            button = QPushButton(text)
+            button.clicked.connect(action)
+            tools.addWidget(button)
+        tools.addStretch(1)
+        tools.addWidget(self.count)
+        done = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+            accepted=self.accept,
+            rejected=self.reject,
+        )
+        layout = QVBoxLayout(self)
+        # The AI's question, first and prominent: the dialog opens in the middle of a conversation, so the person
+        # sees at once what is being asked and about which bay.
+        asked = question.get("question") or (
+            f"Which vials of bay {bay}?"
+            if choosing
+            else f"Which rack stands in bay {bay}?"
+        )
+        lead = (
+            f"Choose the vials to work on in <b>bay {bay}</b>:"
+            if choosing
+            else f"Say what stands in <b>bay {bay}</b>:"
+        )
+        self.ask = QLabel(
+            f"<div style='font-size:11pt'>{lead}</div>"
+            f"<div style='font-size:14pt; font-weight:bold'>{html.escape(asked)}</div>"
+        )
+        self.ask.setWordWrap(True)
+        self.ask.setStyleSheet(QUESTION_STYLE)
+        self.ask.setMinimumWidth(420)
+        layout.addWidget(self.ask)
+        form = QFormLayout()
+        form.addRow("Rack type", self.kind)
+        layout.addLayout(form)
+        layout.addWidget(
+            QLabel(
+                (
+                    "Vials to work on (grey wells are empty): click a vial to pick it, a row letter or column number"
+                    " for the whole line."
+                    if self.available is not None
+                    else "Vials to work on: click a well to pick it, a row letter or column number for the whole line."
+                )
+                if choosing
+                else "Wells holding a vial: click a well to change it, a row letter or column number for the whole"
+                " line."
+            )
+        )
+        layout.addWidget(self.grid_box, alignment=Qt.AlignHCenter)
+        layout.addLayout(tools)
+        layout.addWidget(done)
+        self.kind.currentIndexChanged.connect(lambda _: self._build_grid())
+        self._build_grid(set(w.upper() for w in question.get("wells") or []))
+
+    def rack_type(self) -> str:
+        return self.kind.currentData()
+
+    def _build_grid(self, selected: set | None = None) -> None:
+        """Lay out the chosen rack type's wells; wells still on the grid keep their state."""
+        if selected is None:
+            selected = set(self.selected())
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            if item.widget():
+                item.widget().setParent(
+                    None
+                )  # off the dialog now, not only when the deletion runs
+                item.widget().deleteLater()
+        self.buttons = {}
+        t = self.types[self.rack_type()]
+        letters = "ABCDEFGHIJKLMNOP"[: t["rows"]]
+        size = max(26, min(48, 360 // max(t["cols"], 1)))  # fewer wells, bigger buttons
+        # Row letters and column numbers are buttons too: a click fills that row or column, or empties it when it
+        # is full already.
+        self.headers = {}
+        for col in range(t["cols"]):
+            head = self._header(str(col + 1), [f"{r}{col + 1}" for r in letters], size)
+            self.grid.addWidget(head, 0, col + 1)
+        for row, letter in enumerate(letters):
+            head = self._header(
+                letter, [f"{letter}{c + 1}" for c in range(t["cols"])], size
+            )
+            self.grid.addWidget(head, row + 1, 0)
+            for col in range(t["cols"]):
+                name = f"{letter}{col + 1}"
+                button = QPushButton(name, checkable=True)
+                button.setFixedSize(size, size)
+                button.setProperty("edge_top", row == 0)  # the matrix's outer lines
+                button.setProperty("edge_left", col == 0)
+                button.setStyleSheet(WELL_STYLE)
+                pickable = self.available is None or name in self.available
+                button.setEnabled(pickable)
+                button.setChecked(pickable and name in selected)
+                button.toggled.connect(lambda _=False: self._update_count())
+                self.grid.addWidget(button, row + 1, col + 1)
+                self.buttons[name] = button
+        self._update_count()
+
+    def _header(self, text: str, wells: list, size: int) -> QPushButton:
+        """A row or column header that toggles its wells as one."""
+        head = QPushButton(text)
+        head.setFixedSize(size, size)
+        head.setFlat(True)
+        head.setCursor(Qt.PointingHandCursor)
+        head.setStyleSheet(HEADER_STYLE)
+        head.setToolTip(
+            f"select or clear {'row' if text.isalpha() else 'column'} {text}"
+        )
+        head.clicked.connect(lambda _=False: self.toggle_line(wells))
+        self.headers[text] = head
+        return head
+
+    def toggle_line(self, wells: list) -> None:
+        """Pick every well of a row or column that can be picked, or clear them if all are picked already."""
+        line = [self.buttons[w] for w in wells if self.buttons[w].isEnabled()]
+        full = all(b.isChecked() for b in line)
+        for b in line:
+            b.setChecked(not full)
+
+    def selected(self) -> list:
+        """The wells holding a vial, column by column (A1, B1, ..., A2, ...)."""
+        names = [n for n, b in self.buttons.items() if b.isChecked()]
+        return sorted(names, key=lambda w: (int(w[1:]), w[0]))
+
+    def _set(self, state) -> None:
+        for button in self.buttons.values():
+            if (
+                button.isEnabled()
+            ):  # an empty well cannot be picked as a vial to work on
+                button.setChecked(state(button.isChecked()))
+
+    def select_all(self) -> None:
+        self._set(lambda _: True)
+
+    def select_none(self) -> None:
+        self._set(lambda _: False)
+
+    def invert(self) -> None:
+        self._set(lambda on: not on)
+
+    def _update_count(self) -> None:
+        if self.available is None:
+            what = "picked" if self.purpose == "select" else "wells"
+            self.count.setText(f"{len(self.selected())} of {len(self.buttons)} {what}")
+        else:
+            self.count.setText(f"{len(self.selected())} of {len(self.available)} vials")
+
+    def answer(self) -> dict:
+        return {"rack_type": self.rack_type(), "wells": self.selected()}
+
+
+def _short_wells(wells: list) -> str:
+    return ", ".join(wells[:8]) + (" ..." if len(wells) > 8 else "")
+
+
 class PlanDetails(QDialog):
     """A plan's structure, for whoever wants to see it: processes, steps, rules, routes and transit wells."""
 
@@ -1244,6 +1552,19 @@ class PlanDetails(QDialog):
 
 def _spec_tree(spec: WorkflowSpec) -> QTreeWidgetItem:
     root = QTreeWidgetItem([f"{spec.name}: {spec.summary}"])
+    if (
+        spec.racks
+    ):  # what the person said stands on the deck: the deck the plan relies on
+        stated = QTreeWidgetItem(["racks, as stated"])
+        for r in spec.racks:
+            vials = (
+                ""
+                if r.wells is None
+                else f", {len(r.wells)} vial(s)"
+                + (f" ({_short_wells(r.wells)})" if r.wells else "")
+            )
+            stated.addChild(QTreeWidgetItem([f"bay {r.bay}: {r.rack_type}{vials}"]))
+        root.addChild(stated)
     for p in spec.processes:
         where = "routes below, otherwise " if p.routes else ""
         item = QTreeWidgetItem(

@@ -463,6 +463,20 @@ def decide_route(process: Process, measured: dict):
     return process.destination, None
 
 
+class RackSetup(_Strict):
+    """What the person said stands in a bay: its rack type and, when they said it, which wells hold vials. The cell
+    cannot see its racks, so this is the deck the plan relies on."""
+
+    bay: int = Field(description=BAY)
+    rack_type: str = Field(
+        description="One of the rack types the cell publishes (describe_cell), e.g. sbs24."
+    )
+    wells: list[str] | None = Field(
+        None,
+        description="The wells that hold vials, as the person said; null when they did not say.",
+    )
+
+
 class WorkflowSpec(_Strict):
     """A whole plan: one or more processes that run at the same time."""
 
@@ -477,8 +491,15 @@ class WorkflowSpec(_Strict):
     transit: list[TransitWell] = Field(
         default_factory=list,
         description=(
-            "Only when moves form a cycle (a swap: A1 to H1 while H1 to A1): one free well per cycle, chosen from "
-            "rack_inventory, that no vial of the plan is taken from or put into. One vial of each cycle waits there "
+            "Only when moves form a cycle (a swap: A1 to H1 while H1 to A1): one free well per cycle (one the "
+            "person said is empty) that no vial of the plan is taken from or put into. One vial of each cycle waits there "
             "until its destination is free. Leave empty otherwise."
+        ),
+    )
+    racks: list[RackSetup] = Field(
+        default_factory=list,
+        description=(
+            "The rack type (and vials, when said) the person stated for a bay the plan uses, in the request or by "
+            "answering ask_rack_setup; one entry per bay. Leave out bays the person said nothing about."
         ),
     )

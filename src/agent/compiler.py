@@ -412,6 +412,7 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
     from .scheduler.runtime import run_workflow
 
     say("building")
+    await tell_the_deck(plan)
     built = await build(plan)
     try:
         say("running")
@@ -427,6 +428,22 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
             finally:
                 await core.close()
     return finish(plan)
+
+
+async def tell_the_deck(plan: CompiledPlan) -> None:
+    """Tell the controller what the plan says stands in each bay (`spec.racks`), before anything moves: the cell
+    cannot see its racks, so it works from the plan's word, and a deck that differs fails the run where the arm
+    finds out (an empty grip, a collision)."""
+    from .scheduler.core import CellCore
+
+    core = CellCore(plan.config)
+    try:
+        for said in plan.spec.racks:
+            await core.execute(
+                "set_rack", {"bay": said.bay, "rack_type": said.rack_type}
+            )
+    finally:
+        await core.close()
 
 
 async def build(plan: CompiledPlan) -> SystemBuild:

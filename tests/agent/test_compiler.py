@@ -12,6 +12,7 @@ pytest.importorskip("pydantic")
 
 from agent.compiler import build_topology, compile_spec, run, vial_name  # noqa: E402
 from agent.inventory import ControllerInventory, DemoInventory  # noqa: E402
+from deck import described  # noqa: E402
 from agent.validator import validate  # noqa: E402
 from agent.spec import WorkflowSpec  # noqa: E402
 from agent.scheduler.cell import DriverLayer  # noqa: E402
@@ -20,7 +21,8 @@ from controller.cell import capabilities  # noqa: E402
 from controller.deck import Deck  # noqa: E402
 from controller import Controller  # noqa: E402
 from controller.api import serve  # noqa: E402
-from simulator import Simulator, Timing  # noqa: E402
+from simulator import Simulator, Timing
+from simulator.world import vial_code  # noqa: E402
 
 FREE = {
     k: 0
@@ -36,9 +38,7 @@ FREE = {
 }
 
 
-LAYER = DriverLayer(
-    capabilities()
-)  # the declared cell, for topology-only tests
+LAYER = DriverLayer(capabilities())  # the declared cell, for topology-only tests
 
 
 async def layer_at(server) -> DriverLayer:
@@ -48,15 +48,18 @@ async def layer_at(server) -> DriverLayer:
     )
 
 
-def checked(plan_spec: WorkflowSpec, inventory=None):
-    """The validator's report on `plan_spec` against the demo cell (or `inventory`): the compiler builds from it."""
-    report = validate(plan_spec, inventory or DemoInventory())
+def checked(plan_spec: WorkflowSpec, deck: dict | None = None):
+    """The validator's report on `plan_spec` with `deck` said to stand there (default: the demo deck): the compiler
+    builds from it."""
+    report = validate(described(plan_spec, deck), DemoInventory())
     assert report.ok, report.text()
     return report
 
 
-async def compiled(plan_spec: WorkflowSpec, server):
-    """Validate against the live controller behind `server`, then compile on its driver layer, as the window does."""
+async def compiled(plan_spec: WorkflowSpec, server, deck: dict):
+    """Say what stands on the deck (`deck`: what the test loaded into the simulator, {bay: wells}), validate against
+    the live controller behind `server`, then compile on its driver layer, as the window does."""
+    plan_spec = described(plan_spec, deck)
     port = server.sockets[0].getsockname()[1]
     report = await asyncio.to_thread(
         validate, plan_spec, ControllerInventory(port=port)
@@ -141,6 +144,7 @@ def test_a_compiled_plan_runs_both_processes_through_the_cell():
                     heat=("B", [{"op": "heat", "celsius": 40, "hold_s": 0}]),
                 ),
                 server,
+                {3: wells, 8: []},
             )
             results = await asyncio.wait_for(run(plan), 240)
         finally:
@@ -157,7 +161,11 @@ def test_a_compiled_plan_runs_both_processes_through_the_cell():
     statuses = [r["status"] for r in results.values()]
     assert statuses.count("no_read") == 1 and statuses.count("done") == 23
     a2 = results[vial_name(3, "A2")]
-    assert a2["code"] == "RK-3-A2" and a2["grams"] > 0 and "celsius" not in a2
+    assert (
+        a2["code"] == vial_code(sim.world.seed, "RK-3", "A2")
+        and a2["grams"] > 0
+        and "celsius" not in a2
+    )
     b5 = results[vial_name(3, "B5")]
     assert abs(b5["celsius"] - 40) <= 0.5 and "code" not in b5
     assert sim.admin({"cmd": "vial", "slot": 8, "well": "B5"})["vial"]["peak_c"] >= 39.5
@@ -169,7 +177,7 @@ def test_a_compiled_plan_runs_both_processes_through_the_cell():
 def test_rules_skip_light_vials_and_heat_codes_starting_with_10_hotter():
     """The two rules from the design discussion, live: 'if the weight is less than 10 g do not heat' and
     'if the scanned code starts with 10, heat it to 80 C'. Bay 3 holds ordinary codes, bay 4 codes starting
-    with 10; in both rows the first vial is light (about 1.8 g), the others heavy (about 11.8 g)."""
+    with 10 (set in the simulator: its codes are random); in both rows the first vial is light (about 1.8 g), the others heavy (about 11.8 g)."""
     steps = [
         {"op": "scan"},
         {"op": "weigh"},
@@ -222,6 +230,8 @@ def test_rules_skip_light_vials_and_heat_codes_starting_with_10_hotter():
                 }
             )
             sim.world.racks[slot].wells[(0, 0)].content_g = 0.0  # A1: the light one
+        for vial in sim.world.racks[4].wells.values():  # bay 4: codes starting with 10
+            vial.barcode = "10" + vial.barcode[2:]
         for slot in (7, 8):
             sim.admin(
                 {"cmd": "load_rack", "slot": slot, "barcode": f"RK-{slot}", "fill": []}
@@ -229,7 +239,7 @@ def test_rules_skip_light_vials_and_heat_codes_starting_with_10_hotter():
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = await compiled(plan_spec, server)
+            plan = await compiled(plan_spec, server, {3: row_a, 4: row_a, 7: [], 8: []})
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -286,7 +296,11 @@ def test_a_process_with_no_steps_moves_each_vial_straight_to_the_destination_rac
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = await compiled(spec(move=("C", [])), server)
+            plan = await compiled(
+                spec(move=("C", [])),
+                server,
+                {3: [f"C{c}" for c in range(1, 13)], 8: []},
+            )
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -375,10 +389,7 @@ def test_the_topology_teaches_destination_and_transit_wells():
         for n in build_topology(
             SWAP_AND_CHAIN,
             LAYER,
-            checked(
-                SWAP_AND_CHAIN,
-                DemoInventory({3: ["A1", "A2", "H1", "H2", "C1", "D1"]}),
-            ),
+            checked(SWAP_AND_CHAIN, {3: ["A1", "A2", "H1", "H2", "C1", "D1"]}),
         ).locations
         if n.startswith("bay")
     )
@@ -413,13 +424,12 @@ def test_vials_swap_rows_through_transit_wells_and_a_chain_waits_for_its_well(ca
             config = ControllerConfig(ctl_port=server.sockets[0].getsockname()[1])
             from agent.inventory import ControllerInventory
 
+            said = described(SWAP_AND_CHAIN, {3: ["A1", "A2", "H1", "H2", "C1", "D1"]})
             report = await asyncio.to_thread(
-                validate, SWAP_AND_CHAIN, ControllerInventory(port=config.ctl_port)
+                validate, said, ControllerInventory(port=config.ctl_port)
             )
             assert report.ok, report.text()
-            plan = compile_spec(
-                SWAP_AND_CHAIN, await DriverLayer.connect(config), report
-            )
+            plan = compile_spec(said, await DriverLayer.connect(config), report)
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()
@@ -428,13 +438,12 @@ def test_vials_swap_rows_through_transit_wells_and_a_chain_waits_for_its_well(ca
         return sim, results
 
     sim, results = asyncio.run(go())
-    code = {
-        w: sim.admin({"cmd": "vial", "slot": 3, "well": w})
-        .get("vial", {})
-        .get("barcode")
+    rack = sim.world.racks[3]
+    vial = {  # which vial (where it was loaded) stands in each well now
+        w: getattr(rack.wells.get(rack.format.parse(w)), "vid", None)
         for w in ("A1", "A2", "H1", "H2", "C1", "D1", "E1", "F1", "F2")
     }
-    assert code == {
+    assert vial == {
         "A1": "RK-H1",
         "A2": "RK-H2",
         "H1": "RK-A1",
@@ -490,7 +499,9 @@ def test_a_route_sends_heavy_vials_to_bay_8_and_the_others_back_to_their_wells()
         ctl = await Controller("127.0.0.1", ports).start()
         server = await serve(ctl, "127.0.0.1", 0)
         try:
-            plan = await compiled(plan_spec, server)
+            plan = await compiled(
+                plan_spec, server, {3: [f"C{c}" for c in range(1, 7)], 8: []}
+            )
             results = await asyncio.wait_for(run(plan), 240)
         finally:
             server.close()

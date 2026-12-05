@@ -24,7 +24,7 @@ Built step by step:
 |---|---|
 | `spec.py` | the `WorkflowSpec`: the only shape a plan can take (processes, steps from a fixed menu, rules) |
 | `inventory.py` | where the deck state comes from: the live controller, or a fixed demo deck |
-| `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready` (the cell's, `describe_cell`, `rack_inventory` and `describe_configuration`, come from the controller over MCP) |
+| `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready`, `ask_rack_setup` (asks the person what stands in a bay, through the window's dialog), `ask_vial_selection` (lets the person pick which vials to work on, in the same grid) (the cell's, `describe_cell` and `describe_configuration`, come from the controller over MCP; what stands on the deck comes from the person) |
 | `planner.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
 | `validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
@@ -45,7 +45,7 @@ in our code.
   to submit. It describes the job and the reasons, not a script of every case, and nothing about this cell.
 - the **tools**: each one is a name, a description and an input schema. The AI chooses a tool by its
   description, so the description says what the tool is for and when to use it. What the AI needs to know comes
-  from the cell itself: the controller's MCP endpoint publishes `describe_cell` and `rack_inventory` (and
+  from the cell itself: the controller's MCP endpoint publishes `describe_cell` (and
   `describe_configuration`, the whole configuration, which the AI reports when asked to describe the
   workcell), and
   Pydantic AI's MCP client (`MCPToolset`) offers them to the AI next to the agent's own tools (`tools.py`): how
@@ -86,7 +86,7 @@ other columns or chosen wells, paired with the source in order. A destination we
 plan moves that vial away: Orca does not put a vial into a well until the one there has been picked, and a vial
 whose destination is still full waits, before its first step, until that vial has left (otherwise the two could
 block each other at an instrument). A swap ("row A with row H") is a cycle no waiting can solve: one vial of each
-cycle has to stand somewhere else first. The AI picks those **transit wells** from `rack_inventory` (empty, and
+cycle has to stand somewhere else first. The AI picks those **transit wells** from wells the person said are empty (and
 used by nothing else in the plan) and lists them in the spec; the validator checks them and gives one to each
 cycle, and that vial parks there (`orca.park`) before its steps. Without enough transit wells the spec comes back
 to the AI with the cycles named.
@@ -111,6 +111,23 @@ planning (example 15).
 
 **Check how the reply ended before trusting it** (`planner.py`): a reply that was declined (`content_filter`),
 cut off (`length`), still calling tools at the request limit, or a tool's retries used up are errors, not plans.
+
+**Asking about the deck.** Which rack stands in a bay, and which wells hold vials, is something the person knows
+and the request may leave unclear ("the vials in bay 4": which rack? how many?). The cell cannot see its racks, so the person's
+word is the deck: plain code insists on it, and `submit_workflow` refuses a spec until every bay it uses has been
+described, in the request or in a dialog. For each bay the request does not describe, the AI calls `ask_rack_setup`, and
+the window shows a dialog: a drop-down of the rack types the cell publishes (largest first),
+a grid of that rack's wells to click (a pressed well holds a vial), and Select all, Select none and Invert. The
+planner's thread waits while the dialog is open (the dialog runs on the window's thread; a blocking Qt connection
+hands the answer back). Plain code then puts the answer into the spec (`racks`), so the AI cannot drop or change
+it, and the person's answer shows in the conversation and in the plan's Details. The plan is checked against what the person
+said; before a run the agent tells the controller which rack stands in each bay (`set_rack`), and a deck that
+differs fails the run where the arm finds out (an empty grip, a collision), for an operator to look at. The same grid answers a second, different question: `ask_vial_selection` lets the person pick which of a bay's
+vials to work on when the request leaves the choice open. Then the rack type is fixed and only wells said to hold a vial can be picked (nothing said about the bay yet: the
+person picks the rack type and any wells), and the answer is a choice the AI uses as source wells, never the rack's contents; the dialog's
+banner and the conversation line say which question it was. This
+is the kind of thing a general-purpose AI client cannot do for you: the question, the dialog and the check are
+built for this cell's job.
 
 ## Settings and why
 

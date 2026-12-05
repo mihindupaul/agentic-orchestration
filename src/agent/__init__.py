@@ -7,9 +7,10 @@ The model only ever produces data, a WorkflowSpec. Plain code does everything th
                  step 1                         spec.py        step 3       step 2      step 4
 
   spec.py        the WorkflowSpec: the only shape a plan can take (processes, steps from a fixed menu, rules)
-  inventory.py   where the deck state comes from: the live controller, or a fixed demo deck
-  tools.py       the agent's own tools: submit_workflow, mark_plan_ready (the cell's own, describe_cell and
-                 rack_inventory, come from the controller's MCP endpoint)
+  inventory.py   what the cell is: from the live controller, or its declaration alone (the demo)
+  tools.py       the agent's own tools: submit_workflow, mark_plan_ready, ask_rack_setup, ask_vial_selection (the
+                 cell's own, describe_cell and describe_configuration, come from the controller's MCP endpoint;
+                 what stands on the deck comes from the person)
   planner.py     the model call (Pydantic AI's agent loop: Claude or Gemini) and the checks on its result
   compiler.py    WorkflowSpec -> Orca topology + workflow (needs Orca); rules are evaluated here, per vial
   ui.py          the window: Describe > Run (.venv-orca/bin/python -m agent.ui, or make agent-ui)

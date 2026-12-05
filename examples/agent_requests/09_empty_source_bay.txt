@@ -1,4 +1,6 @@
-# Bay 5 holds no rack in the demo deck: the AI should notice from rack_inventory.
+# A bay nobody described: the cell cannot see its racks, so the AI asks what stands in bay 5 (the rack dialog, in
+# the window) before it plans. Answer with a rack type and its vials and it plans; close the dialog and it asks in
+# its reply instead.
 # expect: no plan
-# Look for: says bay 5 is empty, no spec.
+# Look for: an ask_rack_setup call for bay 5 (and bay 8, unless the request said it), no guessing at the rack.
 Scan and weigh row A of bay 5 and put the vials in bay 8.
