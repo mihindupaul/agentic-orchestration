@@ -174,7 +174,7 @@ class WorkcellShell(cmd.Cmd):
 
     # ------------------------------------------------------------ instruments
     def do_scan(self, _):
-        """scan                Read the 2D code of the vial in the code reader."""
+        """scan                Read the barcode of the vial in the code reader."""
         code = self.do(self.cell.run("scan"))["code"]
         self.say(f"code: {code}" if code else "scan failed: no read")
 
@@ -238,32 +238,55 @@ class WorkcellShell(cmd.Cmd):
 
     # ------------------------------------------------- simulator setup (admin)
     def do_rack(self, arg):
-        """rack <bay>          Show which wells of a bay hold vials (simulator only)."""
-        info = self.admin(cmd="rack_map", slot=int(arg))
-        wells = sorted(
-            info["occupied"], key=lambda w: (int(w[1:]), w[0])
-        )  # column by column, like the arm walks
-        self.say(
-            f"bay {arg}: {info['barcode'] or 'no rack'}, {len(wells)} vials"
-            + (
-                f" ({', '.join(wells[:12])}{' ...' if len(wells) > 12 else ''})"
-                if wells
-                else ""
+        """rack [<bay> [<rack type>|none]]   Say which rack stands in a bay (the deck cannot see it), or show them all.
+        e.g. rack 5 sbs24     rack 5 none     rack"""
+        args = shlex.split(arg)
+        if len(args) >= 2:
+            self.cell.set_rack(
+                int(args[0]), None if args[1].lower() == "none" else args[1]
             )
-        )
+        for bay, rack in sorted(self.cell.racks.items()):
+            if not args or bay == int(args[0]):
+                self.say(f"bay {bay}: {rack.name if rack else 'no rack'}")
 
     def do_load(self, arg):
-        """load <bay> [full|empty|A1,B2,...]   Put a rack in a bay (simulator only).   e.g. load 4 A1,A2,A3"""
+        """load <bay> [rack type] [full|empty|<count>|A1,B2,...]   Put a rack in a bay of the simulator and say so.
+        e.g. load 4 A1,A2,A3     load 5 sbs24 10     load 6 sbs12 empty      (`racks` lists the rack types)"""
+        from .labware import RACK_TYPES
+
         args = shlex.split(arg)
         bay = int(args[0])
+        kind = "sbs96"
+        if len(args) > 1 and args[1].lower() in RACK_TYPES:
+            kind, args = args[1].lower(), args[:1] + args[2:]
         what = args[1] if len(args) > 1 else "full"
-        fill = {"full": 1.0, "empty": 0.0}.get(what.lower(), what.split(","))
-        self.admin(cmd="load_rack", slot=bay, barcode=f"RACK{bay:03d}", fill=fill)
-        self.do_rack(str(bay))
+        req = {
+            "cmd": "load_rack",
+            "slot": bay,
+            "barcode": f"RACK{bay:03d}",
+            "rack_type": kind,
+        }
+        if what.isdigit():
+            req["count"] = int(what)
+        else:
+            req["fill"] = {"full": 1.0, "empty": 0.0}.get(what.lower(), what.split(","))
+        self.admin(**req)  # the simulator's back door: an operator's hands
+        self.do_rack(f"{bay} {kind}")  # ... and the operator's word
+
+    def do_racks(self, arg):
+        """racks               The rack types: grid, vial, the widest vial their wells take."""
+        from .labware import RACK_TYPES
+
+        for r in RACK_TYPES.values():
+            print(
+                f"   {r.name:<6} {r.rows} x {r.cols:<3} {r.vial.name} "
+                f"({r.vial.diameter:g} x {r.vial.length:g} mm), wells to {r.max_vial_diameter:g} mm"
+            )
 
     def do_unload(self, arg):
         """unload <bay>        Take the rack out of a bay (simulator only)."""
         self.admin(cmd="remove_rack", slot=int(arg))
+        self.cell.set_rack(int(arg), None)
         self.say(f"bay {arg} empty")
 
     def do_fault(self, arg):

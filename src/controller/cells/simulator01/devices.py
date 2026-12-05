@@ -50,7 +50,7 @@ DEVICES = (
         "scanner",
         CodeReader,
         WorkcellCodeReader,
-        "reads the 2D code on the bottom of the vial standing in its well; holds one vial at a time",
+        "reads the barcode on the label of the vial standing in its well; holds one vial at a time",
         station="scanner",
         ports={"port": "scanner"},
     ),

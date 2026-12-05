@@ -19,7 +19,7 @@ import contextlib
 import time
 
 from . import cell
-from .capabilities import RACK_MAP, Cell, reflect
+from .capabilities import Cell, reflect
 from .devices import Devices
 from .errors import (
     ArmFault,
@@ -62,7 +62,9 @@ class Controller:
     async def start(self) -> "Controller":
         await self.dev.connect()
         await self.cell.enable()
-        await self.cell.go("home")
+        await (
+            self.cell.home_from_anywhere()
+        )  # nobody has said what stands on the deck yet
         self._log("started")
         return self
 
@@ -84,6 +86,7 @@ class Controller:
             "bays": sorted(self.deck.bays),
             "stations": sorted(self.deck.stations),
             "operations": list(self.model.operations),
+            "racks": self.racks(),  # what the controller takes to stand in each bay (set_rack)
         }
 
     def events(self, n: int = 50) -> list:
@@ -111,15 +114,23 @@ class Controller:
             },
         )
 
-    async def rack_map(self, bay: int) -> dict:
-        """Which wells of a bay hold vials: the cell's `rack_map` operation (`capabilities.RACK_MAP`), for a cell
-        that can tell. OperationError for a cell that declares none."""
-        if RACK_MAP not in self.model.operations:
-            raise OperationError(
-                f"the cell {self.declaration.name} cannot tell which wells hold vials (it declares no "
-                f"{RACK_MAP!r} operation)"
-            )
-        return await self.run(RACK_MAP, bay=bay)
+    # ------------------------------------------------------------------ the deck
+    def set_rack(self, bay: int, rack_type: str | None) -> dict:
+        """Say which rack stands in `bay` (a rack type's name, or None for no rack), as the person running a plan
+        states it: the controller cannot see its deck, so it takes the plan's word, and a deck that differs shows
+        when the arm gets there (an empty grip, a collision). Refused while hardware is busy."""
+        if any(lock.locked() for lock in self._locks.values()):
+            raise ControllerBusy("the deck cannot change while an operation runs")
+        try:
+            self.cell.set_rack(int(bay), rack_type)
+        except (ValueError, TypeError) as exc:
+            raise InvalidRequest(str(exc))
+        self._log("set_rack", bay=int(bay), rack_type=rack_type)
+        return {"bay": int(bay), "rack_type": rack_type}
+
+    def racks(self) -> dict:
+        """The rack the controller takes to stand in each bay now (None: no rack)."""
+        return {b: (r.name if r else None) for b, r in sorted(self.cell.racks.items())}
 
     # ------------------------------------------------------------------ operations
     async def run(self, op: str, **args) -> dict:
@@ -165,6 +176,6 @@ class Controller:
         """Operator action: the arm is clear, the gripper is empty and the workcell is safe."""
         await self.arm.clear_error()
         await self.cell.enable()
-        await self.cell.go("home")
+        await self.cell.home_from_anywhere()  # the arm may have stopped anywhere
         self.fault = None
         self._log("fault cleared")

@@ -15,6 +15,7 @@ from controller import (
     OperationError,
 )
 from controller.api import ControllerClient, serve
+from simulator.world import vial_code  # noqa: E402
 from simulator import Simulator, Timing
 
 FREE = {
@@ -55,7 +56,9 @@ def test_operations_by_name():
             "at": "scanner",
             "holding": False,
         }
-        assert await ctl.run("scan") == {"code": "RACK001-A1"}
+        assert await ctl.run("scan") == {
+            "code": vial_code(sim.world.seed, "RACK001", "A1")
+        }
         await ctl.run("pick", where="scanner")
         await ctl.run("place", where="heater")
         reached = await ctl.run(
@@ -72,7 +75,11 @@ def test_operations_by_name():
             sim.admin({"cmd": "vial", "slot": 1, "well": "H12"})["vial"]["peak_c"]
             >= 39.5
         )
-        assert (await ctl.run("rack_map", bay=1))["occupied"] == ["A2", "B1", "H12"]
+        assert sorted(sim.world.racks[1].wells) == [
+            (0, 1),
+            (1, 0),
+            (7, 11),
+        ]  # A2, B1, H12
         assert ctl.status()["at"] == "bay 1 H12" and not ctl.status()["fault"]
 
     with_ctl(go)

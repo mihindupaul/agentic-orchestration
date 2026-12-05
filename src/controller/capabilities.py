@@ -43,12 +43,6 @@ TYPES = (
 )  # place: "3 A1", "scanner", {"bay": 3, "well": "A1"}
 
 
-# The one operation name the controller itself relies on: a cell that can tell which wells of a bay hold vials
-# declares an operation of this name, taking `bay` and returning bay, present, barcode and occupied (well names).
-# The MCP endpoint's rack_inventory reads it; a cell without one says so instead of answering.
-RACK_MAP = "rack_map"
-
-
 @dataclass(frozen=True)
 class Param:
     name: str
@@ -276,14 +270,11 @@ class Cell:
     devices: tuple  # Instance ...
     ports: dict  # port name -> number (the defaults; a run may give others, e.g. tests on free ports)
     admin: str | None = (
-        None  # port name of the simulator's admin channel; None on real hardware
+        None  # port name of the simulator's admin channel (the device shell's back door); None on real hardware
     )
     admin_driver: type | None = None  # the admin channel's driver, given (host, port)
     errors: tuple = ()  # (driver exception, controller error) pairs: what a driver's errors mean to the controller
     operations: tuple = ()  # its operation functions (`cells/<cell>/operations.py`, each with @operation)
-    demo_racks: dict = field(
-        default_factory=dict
-    )  # bay -> wells (None: full), the demo deck
 
     def operation(self, name: str):
         """The function that runs operation `name`."""
@@ -477,14 +468,18 @@ class Capabilities:
         return cls(data["deck"], devs, ops)
 
     def racks(self) -> dict:
-        """{bay: RackType} for the rack standing in each bay, as the controller's labware definition."""
+        """{bay: RackType} for the rack each bay is declared with (what stands there is the plan's: the person says)."""
+        types = self.rack_types()
+        return {b["bay"]: types[b["rack"]] for b in self.deck["bays"]}
+
+    def rack_types(self) -> dict:
+        """{name: RackType} for every rack type the cell knows, as the controller's labware definition."""
         from .labware import RackType
 
-        types = {
-            name: RackType(name, **geometry)
-            for name, geometry in self.deck["rack_types"].items()
+        return {
+            name: RackType.from_dict(name, data)
+            for name, data in self.deck["rack_types"].items()
         }
-        return {b["bay"]: types[b["rack"]] for b in self.deck["bays"]}
 
     def results_of(self, op: str) -> dict:
         """{name: Result} that operation `op` declares."""
@@ -496,15 +491,21 @@ class Capabilities:
 
 
 def deck_model(deck) -> dict:
-    """The deck as data: the bays (fixed places, each naming the rack that stands there now), the rack types,
-    the stations, heights and home."""
-    racks = {b.rack.name: b.rack for b in deck.bays.values()}
+    """The deck as data: the bays (fixed places, each naming the rack it is declared with; what stands there is the
+    person's to say, in a plan), every known rack type, the stations with the widest vial each takes, heights and
+    home."""
+    from .labware import RACK_TYPES
+
+    racks = {**RACK_TYPES, **{b.rack.name: b.rack for b in deck.bays.values()}}
     return {
         "name": deck.name,
         "heights": {
             "safe_z": deck.safe_z,
             "grip_z": deck.grip_z,
             "dock_z": deck.dock_z,
+            "grip_depth": deck.grip_depth,
+            "clearance_margin": deck.clearance_margin,
+            "max_z": deck.max_z,
         },
         "home": list(deck.home),
         "bays": [
@@ -522,6 +523,7 @@ def deck_model(deck) -> dict:
             name: {
                 "xy": list(xy),
                 "use": "dock" if name in deck.docking else "set_down",
+                "max_vial_diameter": deck.station_limits[name],
             }
             for name, xy in deck.stations.items()
         },

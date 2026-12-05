@@ -237,32 +237,3 @@ def test_the_arm_is_found_by_its_role_and_a_cell_has_exactly_one():
         reflect(dataclasses.replace(DEFAULT, devices=no_arm, operations=()))
     with pytest.raises(ValueError, match="declares 2 arms"):
         reflect(dataclasses.replace(DEFAULT, devices=(*DEFAULT.devices, renamed)))
-
-
-def test_a_cell_without_a_rack_map_says_so_instead_of_answering():
-    """`rack_map` is the one operation name the controller relies on (`RACK_MAP`); a cell that declares none
-    answers rack_inventory (which asks `Controller.rack_map`) with an error, not a crash."""
-    import asyncio
-
-    from controller import Controller, OperationError
-    from controller.capabilities import RACK_MAP
-    from simulator import Simulator, Timing
-    from test_controller import FREE
-
-    ops = tuple(f for f in DEFAULT.operations if f.__operation__.name != RACK_MAP)
-    cell = dataclasses.replace(DEFAULT, operations=ops)
-
-    async def main():
-        sim = Simulator(timing=Timing(time_scale=5000.0))
-        ports = await sim.start(ports=FREE)
-        ctl = await Controller("127.0.0.1", ports, cell=cell).start()
-        try:
-            with pytest.raises(
-                OperationError, match="declares no 'rack_map' operation"
-            ):
-                await ctl.rack_map(3)  # what the MCP endpoint's rack_inventory asks
-        finally:
-            await ctl.stop()
-            await sim.stop()
-
-    asyncio.run(main())

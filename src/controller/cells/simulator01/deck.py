@@ -6,8 +6,10 @@ Z up from the deck. On a real cell these numbers are taught or calibrated, then 
 `config.py` is the physical truth for this simulated cell; `tests/controller/test_deck.py` fails until the two
 agree.
 
-Every bay holds the same rack for now (`labware.SBS96`: 8 x 12 wells at 9 mm); which rack stands in a
-bay belongs to the plan, a later step.
+Each bay is declared with a 96-position rack (`labware.SBS96`), the rack assumed when nothing says otherwise. What
+stands in a bay is the plan's to say (the controller's `set_rack`): the deck cannot see its vials.
+Heights follow the vial: a vial is gripped `grip_depth` below its own top, and travel clears the tallest thing on the
+deck by `clearance_margin`, up to the arm's `max_z`.
 """
 
 from __future__ import annotations
@@ -25,9 +27,12 @@ def _bay(x: float, y: float) -> Bay:
 
 DECK = Deck(
     name="simulator01",
-    safe_z=100.0,  # travel height
-    grip_z=20.0,  # down to here to pick or place in a well
+    safe_z=100.0,  # the lowest travel height
+    grip_z=20.0,  # down to here for a point given as x y
     dock_z=10.0,  # down to here in a docking station
+    grip_depth=25.0,  # the fingers close this far below a vial's top
+    clearance_margin=25.0,  # travel keeps the lowest point this far above the tallest thing on the deck
+    max_z=300.0,  # the highest the arm reaches
     home=(0.0, 300.0, 100.0, 0.0),
     # two columns of bays to the operator's right, numbered in reading order from the back-left
     bays={
@@ -40,10 +45,11 @@ DECK = Deck(
         7: _bay(315.0, 490.0),
         8: _bay(150.0, 490.0),
     },
-    # the instruments' wells; every one is a set-down well: the vial is released, the arm is free meanwhile
+    # the instruments' wells; every one is a set-down well: the vial is released, the arm is free meanwhile.
+    # Each takes vials up to its own width (mm).
     stations={
-        "scanner": Station((-170.0, 230.0)),
-        "heater": Station((-340.0, 330.0)),
-        "balance": Station((-170.0, 520.0)),
+        "scanner": Station((-170.0, 230.0), max_vial_diameter=17.0),
+        "heater": Station((-340.0, 330.0), max_vial_diameter=17.0),
+        "balance": Station((-170.0, 520.0), max_vial_diameter=30.0),
     },
 )

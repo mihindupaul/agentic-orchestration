@@ -5,6 +5,7 @@ import asyncio
 import os
 import threading
 
+from simulator.world import vial_code  # noqa: E402
 from simulator import Simulator, Timing
 from simulator.simulator import load_demo_racks
 from controller.operations import Workcell
@@ -100,7 +101,10 @@ def test_scan_one_vial_by_hand():
             "place 3 A1",
         ):
             shell.onecmd(line)
-        assert "code: RACK003-A1" in said and sim.world.held is None
+        assert (
+            f"code: {vial_code(sim.world.seed, 'RACK003', 'A1')}" in said
+            and sim.world.held is None
+        )
     finally:
         _close(shell)
         _stop_sim(sim, loop)
@@ -147,6 +151,29 @@ def test_heat_temp_and_heater_off():
         assert (
             sim.heater.target is None and sim.world.in_heater.peak_c >= 59.5
         )  # set down in the well
+    finally:
+        _close(shell)
+        _stop_sim(sim, loop)
+
+
+def test_load_a_rack_of_another_type_and_work_its_vials():
+    """`load 5 sbs24 3` puts a 24-position rack with three vials in bay 5 and says so; the shell picks at the
+    8 mL vial's own height."""
+    sim, loop, ports = _start_sim()
+    said = []
+    shell = _shell(ports)
+    try:
+        shell.say = said.append
+        shell.onecmd("enable")
+        shell.onecmd("load 5 sbs24 3")
+        assert said[-1] == "bay 5: sbs24"  # placed in the simulator, and said
+        assert shell.cell.racks[5].name == "sbs24"
+        shell.onecmd("pick 5 C1")
+        assert sim.world.held is not None and sim.world.held.vid == "RACK005-C1"
+        shell.onecmd("place 5 D6")
+        assert (3, 5) in sim.world.racks[5].wells
+        shell.onecmd("unload 5")
+        assert shell.cell.racks[5] is None
     finally:
         _close(shell)
         _stop_sim(sim, loop)

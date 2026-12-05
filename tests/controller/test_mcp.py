@@ -41,26 +41,24 @@ def test_the_cell_describes_itself_over_mcp():
                 tools = {t.name for t in (await client.list_tools()).tools}
                 assert tools == {
                     "describe_cell",
-                    "rack_inventory",
                     "describe_configuration",
-                }
+                }  # no rack report
                 cell = json.loads(text(await client.call_tool("describe_cell", {})))
                 assert cell["rack_bays"]["bays"] == list(range(1, 9))  # from the deck
-                assert cell["rack_bays"]["racks"]["sbs96"]["rows"] == "ABCDEFGH"
-                assert "25-100 C" in cell["instruments"]["heater"]["operations"]["heat"]
-                rack = json.loads(
-                    text(await client.call_tool("rack_inventory", {"bay": 1}))
+                types = cell["rack_bays"][
+                    "rack_types"
+                ]  # every rack type the cell knows
+                assert (
+                    types["sbs96"]["rows"] == "ABCDEFGH" and types["sbs6"]["wells"] == 6
                 )
-                assert rack["present"] and rack["occupied"] == ["A1", "A2", "B1"]
-                assert rack["count"] == 3 and rack["vials_per_row"]["A"] == 2
-                missing = await client.call_tool("rack_inventory", {"bay": 9})
-                assert missing.is_error and "no bay 9" in text(missing)
+                assert cell["stations_take_vials_up_to_mm"]["heater"] == 17.0
+                assert "25-100 C" in cell["instruments"]["heater"]["operations"]["heat"]
+                assert "the person says" in cell["rack_bays"]["which_rack"]
             async with httpx.AsyncClient() as http:
                 assert (await http.get(rest + "describe")).json() == cell
                 model = (await http.get(rest + "capabilities")).json()
                 assert model == ctl.capabilities()
-                assert (await http.get(rest + "racks/1")).json() == rack
-                assert (await http.get(rest + "racks/9")).status_code == 404
+                assert (await http.get(rest + "racks/1")).status_code == 404  # gone
                 config = (await http.get(rest + "configuration")).json()
             async with Client(mcp_url) as client:
                 assert config == json.loads(
@@ -79,21 +77,9 @@ def test_the_cell_describes_itself_over_mcp():
     with_ctl(go)
 
 
-def test_the_demo_cell_serves_the_demo_deck_without_hardware():
+def test_the_demo_cell_serves_the_declaration_without_hardware():
     async def check(mcp_url, rest):
         async with Client(mcp_url) as client:
-            rack = json.loads(
-                text(await client.call_tool("rack_inventory", {"bay": 3}))
-            )
-            assert rack["count"] == 96 and rack["vials_per_column"]["12"] == 8
-            empty = json.loads(
-                text(await client.call_tool("rack_inventory", {"bay": 8}))
-            )
-            assert empty["present"] and empty["count"] == 0
-            none = json.loads(
-                text(await client.call_tool("rack_inventory", {"bay": 5}))
-            )
-            assert none["present"] is False
             config = json.loads(
                 text(await client.call_tool("describe_configuration", {}))
             )
@@ -124,12 +110,11 @@ def check_configuration(config: dict, live: bool) -> None:
     ops = {o["name"]: o for o in config["operations"]}
     assert set(ops) == {
         "home", "pick", "place", "scan", "weigh", "tare",
-        "heat", "temperature", "heater_off", "rack_map",
+        "heat", "temperature", "heater_off",
     }  # fmt: skip
     celsius = ops["heat"]["parameters"][0]
     assert celsius["range"] == [25, 100] and celsius["unit"] == "C"
     assert "celsius" in celsius["range_from"]
-    assert ops["rack_map"]["device"].startswith("none")
     assert ops["weigh"]["results"] == [{"name": "grams", "type": "number", "unit": "g"}]
     assert len(config["deck"]["bays"]) == 8 and config["deck"]["bays"][0]["wells"] == 96
     assert set(config["deck"]["stations"]) == {"scanner", "heater", "balance"}

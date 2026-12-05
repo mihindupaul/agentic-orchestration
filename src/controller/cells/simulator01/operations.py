@@ -60,7 +60,7 @@ async def place(workcell, where) -> dict:
 
 @operation(
     uses="scanner",
-    description="Read the 2D code of the vial in the scanner. A no-read is a result (code null), "
+    description="Read the barcode of the vial in the scanner. A no-read is a result (code null), "
     "not an error.",
     results=[Result("code", "text", description="null when the code did not read")],
     example={"code": "RACK003-A1"},
@@ -153,30 +153,3 @@ async def temperature(workcell) -> dict:
 async def heater_off(workcell) -> dict:
     await workcell.dev.heater.stop_temperature_control()
     return {}
-
-
-@operation(
-    uses=None,
-    description="Which wells of a bay hold vials. Only the simulator can answer; real hardware would "
-    "need a rack scan, so callers must cope with this being unavailable.",
-    params=[Param("bay", "integer", description="a bay of the deck")],
-    results=[
-        Result("bay", "integer"),
-        Result("present", "boolean", description="a rack stands in the bay"),
-        Result("barcode", "text"),
-        Result("occupied", "list", description="well names, e.g. A1"),
-    ],
-    example={"bay": 3, "present": True, "barcode": "RACK003", "occupied": ["A1"]},
-)
-async def rack_map(workcell, bay: int) -> dict:
-    admin = workcell.dev.admin
-    if admin is None:
-        raise OperationError("no tube map available on this hardware")
-    workcell.deck.bay(int(bay))
-    r = await admin.call(cmd="rack_map", slot=int(bay))
-    return {
-        "bay": int(bay),
-        "present": r["present"],
-        "barcode": r["barcode"],
-        "occupied": r["occupied"],
-    }

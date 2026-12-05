@@ -18,11 +18,11 @@ and the safe, grip and dock heights), and the labware operations built on it.
 | File | What it does |
 |---|---|
 | `deck.py` | bay, well and station names -> coordinates and heights (`Deck`, `Bay`, `Station`) |
-| `labware.py` | `RackType`: a rack's rows, columns, well names and well positions, defined once; the known rack types (`SBS96`) |
+| `labware.py` | `RackType`: a rack's grid, well names and positions, its vial and heights, defined once; the known rack types (`RACK_TYPES`: 96, 54, 48, 24, 12 and 6 positions on the SBS footprint) |
 | `kinds.py` | the kinds of device and their commands (`@device_type`, `@command`: arm, balance, heater, code reader, with PyLabRobot's method names); the drivers are a package of their own, `src/plr_simulator_drivers` (`docs/plr-drivers.md`) |
 | `cells/` | one folder per cell, a simulator or real hardware; `cells/simulator01/` is the only one for now: its deck, devices (ports, settings), operations (`@operation`) and demo deck |
 | `devices.py` | the cell's devices connected, one driver each, its exceptions translated into the controller's errors (`Driven`) (optional `trace` callback: every line sent and its reply) |
-| `operations.py` | `Workcell`: the labware moves of any cell (pick, place, go by name), and `run()` for a cell's operation without the service |
+| `operations.py` | `Workcell`: the labware moves of any cell (pick, place, go by name), and `run()` for a cell's operation without the service. It keeps what stands where now: the rack in each bay (`racks`, changed only by `set_rack`, with what the plan says), the vial in hand and in each station. Heights follow the vial: it is gripped 25 mm below its top, travel clears the tallest thing on the deck by 25 mm with the carried vial, and a vial too wide for a well or too tall to carry is refused before the arm moves |
 | `controller.py` | the service, for any cell: one owner of the hardware, one operation at a time, a fault latch; it runs the cell's operations |
 | `api.py`, `__main__.py` | the service's JSON-lines API (`make ctl`, port 8700) and its one-shot client |
 | `capabilities.py` | the declarations (`@device_type`, `@command`, `@operation`, `Instance`, `Cell`) and `reflect()`: the capability model read back from them |
@@ -45,8 +45,7 @@ python -m controller do scan
 **The MCP endpoint** is how the planning agent learns the cell. MCP (Model Context Protocol) is a standard way for
 an AI application to find and call tools another program offers; `make ctl` serves one at
 `http://127.0.0.1:8710/mcp/` (a FastAPI app with the official MCP SDK), in the service's own process. Its tools:
-`describe_cell` (bays, rack geometry, instruments, their operations and limits), `rack_inventory(bay)`
-(which wells hold vials now) and `describe_configuration` (everything declared, for a person checking that the
+`describe_cell` (bays, rack geometry, instruments, their operations and limits) and `describe_configuration` (everything declared, for a person checking that the
 cell is configured correctly: every device with its kind, the driver class that drives it, its
 ports with their numbers, station and settings; every operation with its device, parameters, ranges,
 units, results and an example; the deck; and how the controller reaches the devices now). Ask the agent to
@@ -56,7 +55,6 @@ capability model itself as data:
 curl 127.0.0.1:8710/describe
 curl 127.0.0.1:8710/configuration
 curl 127.0.0.1:8710/capabilities          # also: python -m controller do capabilities
-curl 127.0.0.1:8710/racks/3
 ```
 
 ## Declaring capabilities
@@ -106,10 +104,10 @@ not have, or a limit no device setting gives is an error, not a silent gap. So i
 of its kind out, a port the driver does not take, or a cell without exactly one arm. MCP publishes the
 controller's operations, never device methods; each device's kind and driver are published for information.
 
-The controller assumes no device or operation names, with one exception: a cell that can tell which wells of a bay
-hold vials declares an operation named `rack_map` (`capabilities.RACK_MAP`), which the MCP endpoint's
-`rack_inventory` reads; a cell without one answers that it cannot tell. The arm is found by its role, whatever the
-cell calls it.
+The controller assumes no device or operation names; the arm is found by its role, whatever the cell calls it. It
+cannot see its deck either: which rack stands in a bay is what it is told (`set_rack {bay, rack_type}` on the JSON
+API, the agent sends it before a run; `rack 5 sbs24` in the shell), and a deck that differs shows when the arm gets
+there (an empty grip is an error, coming down on a rack of another type an arm fault).
 
 **The drivers** live outside the controller, in `src/plr_simulator_drivers` (`docs/plr-drivers.md`): one plain
 class per device in PyLabRobot's driver pattern, with the commands of its kind, async `setup()` / `stop()`, every
