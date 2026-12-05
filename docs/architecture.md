@@ -15,7 +15,7 @@ neighbours:
                 declared deck: names -> coordinates                    ros2: RViz view, noVNC
 ```
 
-**Simulator** (`simulator`, stdlib only): a world model (racks, vials, the gripper, the balance pan, station
+**Simulator** (`simulator`, stdlib plus small open-source libraries): a world model (racks, vials, the gripper, the balance pan, station
 wells), a queued-motion SCARA arm with inverse kinematics, balance, scanner and heater servers, one TCP port per
 device, fault injection and deterministic time scaling. Devices stay simple: the arm takes x, y, z moves and
 gripper open/close; the instruments read or heat whatever stands in them. No device knows about bays, wells or
@@ -25,10 +25,13 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
 - `deck.py` + `cells/simulator01/`: bay/well addresses and station names -> arm coordinates and heights, the
   deck declared in code by the cell's folder (one folder per cell, a simulator or real hardware). On real
   hardware these would be taught positions. `simulator/config.py` is the physical truth; a test keeps the two
-  in step.
+  in step. `labware.py` holds the rack types (six SBS-footprint formats, each with its grid and vial; the
+  simulator's `racks.py` is their physical truth). Which rack stands in a bay is `Workcell` state, set only
+  through `set_rack` with what the plan says (a deck cannot see its vials; one that differs fails the run where the
+  arm finds out).
 - `operations.py`: labware moves from arm commands, for any cell: `pick("3 A1")`, `place("scanner")`, `go`.
 - `cells/<cell>/operations.py`: the cell's operations (`home pick place scan weigh tare heat temperature
-  heater_off rack_map` for simulator01), each an `@operation` function over the labware moves and the cell's
+  heater_off` for simulator01), each an `@operation` function over the labware moves and the cell's
   devices (`heat` returns when the heater reports the target reached).
 - `controller.py`: the service, for any cell, and the one owner of the hardware: it runs the cell's operations, one operation per piece of hardware at a time
   (a second request is refused, not queued) and a fault latch (arm fault, lost reply or lost vial: everything is
@@ -42,7 +45,7 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
   each with an `@operation` (parameters, results, an example). `reflect(cell)` reads them back into one capability model. The controller's locks and request checks come from it.
 - `cell.py` + `mcp_server.py`: the cell describes itself. An MCP endpoint (FastAPI, official MCP SDK) on :8710
   in the same process publishes `describe_cell` (the model in words: bays and rack geometry, instruments, their
-  operations and limits), `rack_inventory`, `describe_configuration` (everything declared and how the devices
+  operations and limits), `describe_configuration` (everything declared and how the devices
   are reached, for a person verifying the configuration through the agent), and the model as data
   (`/capabilities`); the planning agent takes its knowledge of the cell from there.
 - `cli.py`: an interactive shell straight to the devices, for learning and debugging.
@@ -62,7 +65,8 @@ cell itself) and hands in a `WorkflowSpec`: processes built from a fixed menu of
 (scan, weigh, heat), per-vial rules, destination wells, transit wells for swaps and routes decided mid-flight. The model never writes code. Plain code
 does everything that has to be right: the validator checks the spec against the cell's published capability
 model (bays, racks, operations and their limits, measured values; none of them written in the agent) and the
-live deck, a person approves it,
+live deck (each bay's reported rack type, vials that fit each station and rack, and what the person stated about
+the deck, asked in a rack dialog when the request is unclear), a person approves it,
 and the compiler builds the Orca topology and workflow and runs it. Per-vial decisions are made in plain code
 inside each vial's thread while it runs; no model is called during a run. A PySide6 window (Describe > Run) is
 the way in.

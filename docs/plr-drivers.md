@@ -20,7 +20,7 @@ src/plr_simulator_drivers/
   balance.py      WorkcellBalance(host, port=5001)
   heater.py       WorkcellHeater(host, port=5003)
   code_reader.py  WorkcellCodeReader(host, port=5002)
-  admin.py        SimAdmin(host, port=9000): the simulator's admin channel (rack maps, faults)
+  admin.py        SimAdmin(host, port=9000): the simulator's admin channel (placing racks, faults; the device shell's back door)
   framing.py      LineConn, TaggedConn: the simulator's framings on pylabrobot.io.Socket
   errors.py       SimulatorDeviceError(code), ArmError, NoReply (a TimeoutError), ConnectionLost (a ConnectionError)
 ```
@@ -74,7 +74,7 @@ The commands, kind by kind:
   `supports_active_cooling`, as PLR's temperature controller drivers. `set_temperature` returns once the heater reports
   itself stable at the target, with the temperature reached; nothing polls. `request_temperature_state` adds what the
   `temperature` operation reports (target, and OFF / HEATING / STABLE).
-- **Code reader**: `scan_barcode()` returns a PLR `Barcode` (the code, symbology "2D", on the bottom of the vial), or
+- **Code reader**: `scan_barcode()` returns a PLR `Barcode` (the code, symbology "Code 128 (Subset B and C)", on the front of the vial), or
   `None` when no code reads, as PLR's barcode scanner drivers do. The `scan` operation passes a no-read on as
   `code: null`; the workflow decides what to do about it.
 - **Arm**: PLR's arm drivers work on PLR resources (approach, pick up, drop). Here pick and place belong to the

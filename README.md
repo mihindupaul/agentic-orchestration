@@ -13,7 +13,7 @@ planning agent ──(spec, checked, approved)──> Orca ──(driver plug-in
   src/agent            compiled at runtime            agent/scheduler    src/controller            src/simulator
   (Claude or Gemini)                                                        (Mac)                     (ROS2 + RViz)
         ▲                                                                     │
-        └── MCP: the cell describes itself (describe_cell, rack_inventory) ───┘
+        └── MCP: the cell describes itself (describe_cell, describe_configuration) ┘
 ```
 
 The split is deliberate. The devices are kept simple: the arm moves to x, y, z and opens or closes its gripper,
@@ -60,8 +60,9 @@ comparison can be run again on the simulator.
 `src/agent` is an AI agent that turns a request in plain words into a run on the cell. The AI is an LLM, Claude by
 default or Gemini, through [Pydantic AI](https://github.com/pydantic/pydantic-ai)'s agent loop (pick the model under ⚙ in the
 window). It learns the cell from the cell: the controller's MCP endpoint publishes `describe_cell` (bays, racks,
-instruments, the steps and their limits) and `rack_inventory` (what is on the deck now), and the agent's MCP
-client offers them to the AI next to its own tools. Asked to "describe the workcell", it reports the cell's
+instruments, the steps and their limits), and the agent's MCP client offers it to the AI next to its own tools.
+What stands on the deck (rack types, vials) the cell cannot see, so the person says it, in the request or in a
+rack dialog the AI opens when the request leaves it unclear. Asked to "describe the workcell", it reports the cell's
 whole configuration from `describe_configuration` (every device with the code that drives it, its protocol,
 ports and settings, every operation with its parameters and limits), so a person can check the setup. With that it hands in a
 **workflow spec**: data, never code, built from a fixed menu of steps (scan, weigh, heat) and per-vial rules ("skip
