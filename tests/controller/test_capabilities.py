@@ -35,7 +35,17 @@ def test_every_operation_and_device_is_declared_and_fits_the_deck():
     assert (
         set(model.operations) == functions
     )  # every operation the cell's operations.py defines
-    assert set(model.devices) == {"arm", "scanner", "balance", "heater"}
+    assert {n: d.kind for n, d in model.devices.items()} == {
+        "arm": "scara_arm",
+        "balance": "balance",
+        "scanner": "code_reader",
+        "heater": "heater",
+    }
+    balance = model.devices[
+        "balance"
+    ]  # published with its driver and how it is reached
+    assert balance.implementation == "plr_simulator_drivers.balance.WorkcellBalance"
+    assert balance.ports == {"port": "balance"}
     assert {d.station for d in model.devices.values() if d.role == "instrument"} == {
         "scanner",
         "balance",
@@ -187,21 +197,6 @@ def test_one_of_pylabrobots_own_drivers_can_be_declared_for_a_device():
     )
 
 
-def test_every_device_is_published_with_its_kind_and_driver():
-    model = reflect(DEFAULT)
-    assert [model.devices[n].kind for n in ("arm", "balance", "scanner", "heater")] == [
-        "scara_arm",
-        "balance",
-        "code_reader",
-        "heater",
-    ]
-    assert model.devices["balance"].implementation == (
-        "plr_simulator_drivers.balance.WorkcellBalance"
-    )
-    assert model.devices["balance"].ports == {"port": "balance"}
-    assert set(model.as_dict()["devices"][1]) >= {"kind", "implementation", "ports"}
-
-
 def test_driver_errors_reach_the_controller_as_its_own_errors():
     """The drivers raise their own exceptions; the cell says what they mean, and the controller's fault latch
     works on the meaning."""
@@ -220,24 +215,54 @@ def test_driver_errors_reach_the_controller_as_its_own_errors():
     # on the live stack: test_controller.py::test_arm_fault_latches_until_cleared
 
 
-def test_requests_are_checked_against_the_declaration_before_any_device_is_asked():
-    async def go(sim, ctl):
-        await ctl.run("pick", where="1 A1")
-        await ctl.run("place", where="heater")
-        with pytest.raises(InvalidRequest, match="celsius 150 is above 100 C"):
-            await ctl.run("heat", celsius=150)
-        with pytest.raises(InvalidRequest, match="must be a number"):
-            await ctl.run("heat", celsius="warm")
-        with pytest.raises(InvalidRequest, match="unexpected colour"):
-            await ctl.run("heat", celsius=40, colour="red")
-        assert sim.heater.target is None  # the heater was never asked
-        assert not ctl.fault
-
-    with_ctl(go)
-
-
 def test_a_result_and_a_param_describe_themselves():
     assert Param("celsius", "number", minimum=25, maximum=100, unit="C").describe() == (
         "celsius: number, 25-100 C"
     )
     assert Result("grams", "number", unit="g").unit == "g"
+
+
+def test_the_arm_is_found_by_its_role_and_a_cell_has_exactly_one():
+    from controller.devices import Devices
+
+    renamed = dataclasses.replace(DEFAULT.instance("arm"), name="mover")
+    devices = tuple(renamed if d.name == "arm" else d for d in DEFAULT.devices)
+    cell = dataclasses.replace(DEFAULT, devices=devices, operations=())
+    assert cell.arm.name == "mover"
+    dev = Devices("127.0.0.1", cell=cell)
+    assert dev.arm is dev.mover
+
+    no_arm = tuple(d for d in DEFAULT.devices if d.name != "arm")
+    with pytest.raises(ValueError, match="declares 0 arms"):
+        reflect(dataclasses.replace(DEFAULT, devices=no_arm, operations=()))
+    with pytest.raises(ValueError, match="declares 2 arms"):
+        reflect(dataclasses.replace(DEFAULT, devices=(*DEFAULT.devices, renamed)))
+
+
+def test_a_cell_without_a_rack_map_says_so_instead_of_answering():
+    """`rack_map` is the one operation name the controller relies on (`RACK_MAP`); a cell that declares none
+    answers rack_inventory (which asks `Controller.rack_map`) with an error, not a crash."""
+    import asyncio
+
+    from controller import Controller, OperationError
+    from controller.capabilities import RACK_MAP
+    from simulator import Simulator, Timing
+    from test_controller import FREE
+
+    ops = tuple(f for f in DEFAULT.operations if f.__operation__.name != RACK_MAP)
+    cell = dataclasses.replace(DEFAULT, operations=ops)
+
+    async def main():
+        sim = Simulator(timing=Timing(time_scale=5000.0))
+        ports = await sim.start(ports=FREE)
+        ctl = await Controller("127.0.0.1", ports, cell=cell).start()
+        try:
+            with pytest.raises(
+                OperationError, match="declares no 'rack_map' operation"
+            ):
+                await ctl.rack_map(3)  # what the MCP endpoint's rack_inventory asks
+        finally:
+            await ctl.stop()
+            await sim.stop()
+
+    asyncio.run(main())

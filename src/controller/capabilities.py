@@ -43,6 +43,12 @@ TYPES = (
 )  # place: "3 A1", "scanner", {"bay": 3, "well": "A1"}
 
 
+# The one operation name the controller itself relies on: a cell that can tell which wells of a bay hold vials
+# declares an operation of this name, taking `bay` and returning bay, present, barcode and occupied (well names).
+# The MCP endpoint's rack_inventory reads it; a cell without one says so instead of answering.
+RACK_MAP = "rack_map"
+
+
 @dataclass(frozen=True)
 class Param:
     name: str
@@ -286,6 +292,11 @@ class Cell:
                 return fn
         raise KeyError(f"the cell {self.name} has no operation {name!r}")
 
+    @property
+    def arm(self) -> Instance:
+        """The device with the arm's role, whatever the cell calls it (reflection checks there is exactly one)."""
+        return next(i for i in self.devices if i.device_type.role == "arm")
+
     def instance(self, name: str) -> Instance:
         for inst in self.devices:
             if inst.name == name:
@@ -522,6 +533,11 @@ def reflect(cell: Cell) -> Capabilities:
     fit together, and return the model. Works on the declarations: no hardware is needed to ask what the cell can
     do."""
     devs = devices(cell)
+    arms = [d.name for d in devs.values() if d.role == "arm"]
+    if len(arms) != 1:
+        raise ValueError(
+            f"the cell {cell.name} declares {len(arms)} arms ({', '.join(arms) or 'none'}); it needs exactly one"
+        )
     ops = {}
     for name, op in operations(cell).items():
         if op.uses is not None and op.uses not in devs:

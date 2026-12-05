@@ -3,8 +3,9 @@
 Request:  {"id": 1, "cmd": "pick", "where": "3 A1"}      Reply: {"id": 1, "ok": true, "at": "bay 3 A1"}
 Error:    {"id": 1, "ok": false, "type": "ControllerBusy", "error": "..."}
 
-Operations (one at a time): home, pick {where}, place {where}, scan, weigh, tare, heat {celsius},
-temperature, heater_off, rack_map {bay}. `heat` returns when the heater reports the target reached.
+Operations: whatever the cell declares (`cells/<cell>/operations.py`; `capabilities` lists them with their
+parameters), each taking its parameters as fields, one at a time per piece of hardware. For simulator01:
+home, pick {where}, place {where}, scan, weigh, tare, heat {celsius}, temperature, heater_off, rack_map {bay};
 `where` is "3 A1", "scanner", or {"bay": 3, "well": "A1"} / {"station": "scanner"}.
 Service commands: ping, status, describe (the cell in words, as the MCP endpoint publishes it), capabilities
 (the same as data: deck, devices, operations with their parameters), configuration (everything declared and how

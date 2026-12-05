@@ -19,7 +19,7 @@ import contextlib
 import time
 
 from . import cell
-from .capabilities import Cell, reflect
+from .capabilities import RACK_MAP, Cell, reflect
 from .devices import Devices
 from .errors import (
     ArmFault,
@@ -112,8 +112,14 @@ class Controller:
         )
 
     async def rack_map(self, bay: int) -> dict:
-        """Which wells of a bay hold vials (the `rack_map` operation)."""
-        return await self.run("rack_map", bay=bay)
+        """Which wells of a bay hold vials: the cell's `rack_map` operation (`capabilities.RACK_MAP`), for a cell
+        that can tell. OperationError for a cell that declares none."""
+        if RACK_MAP not in self.model.operations:
+            raise OperationError(
+                f"the cell {self.declaration.name} cannot tell which wells hold vials (it declares no "
+                f"{RACK_MAP!r} operation)"
+            )
+        return await self.run(RACK_MAP, bay=bay)
 
     # ------------------------------------------------------------------ operations
     async def run(self, op: str, **args) -> dict:

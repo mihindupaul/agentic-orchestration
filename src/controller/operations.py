@@ -9,7 +9,7 @@ sequence of moves that makes a pick or a place safe. What a cell's instruments d
     cell = await Workcell.connect("192.168.64.4")
     await cell.enable()
     await cell.pick("3 A1")
-    await cell.place("scanner")       # docks the vial and keeps holding it
+    await cell.place("scanner")       # sets the vial down in the scanner's well
     code = (await cell.run("scan"))["code"]
 """
 

@@ -103,8 +103,13 @@ locks (which hardware an operation occupies), the checks on every request (heat 
 heater is asked), the planner's `describe_cell`, and the `capabilities` the controller publishes. A public async
 function in a cell's `operations.py` without `@operation`, a declaration that does not match its function, a device standing at a station the deck does
 not have, or a limit no device setting gives is an error, not a silent gap. So is a driver that leaves a command
-of its kind out, or a port the driver does not take. MCP publishes the controller's operations, never
-device methods; each device's kind and driver are published for information.
+of its kind out, a port the driver does not take, or a cell without exactly one arm. MCP publishes the
+controller's operations, never device methods; each device's kind and driver are published for information.
+
+The controller assumes no device or operation names, with one exception: a cell that can tell which wells of a bay
+hold vials declares an operation named `rack_map` (`capabilities.RACK_MAP`), which the MCP endpoint's
+`rack_inventory` reads; a cell without one answers that it cannot tell. The arm is found by its role, whatever the
+cell calls it.
 
 **The drivers** live outside the controller, in `src/plr_simulator_drivers` (`docs/plr-drivers.md`): one plain
 class per device in PyLabRobot's driver pattern, with the commands of its kind, async `setup()` / `stop()`, every

@@ -42,8 +42,9 @@ class Driven:
 
 
 class Devices:
-    """One client per device the cell declares, under the name the cell gives it (`dev.heater`, `dev.arm` ...).
-    `admin` exists only when the cell has a simulator admin channel and its port is given."""
+    """One client per device the cell declares, under the name the cell gives it (`dev.heater` ...). `arm` is
+    the device with the arm's role, whatever its name. `admin` exists only when the cell has a simulator admin
+    channel and its port is given."""
 
     def __init__(self, host: str, ports: dict | None = None, trace=None, cell=None):
         from .cells import DEFAULT
@@ -61,6 +62,7 @@ class Devices:
         }
         for name, client in self.clients.items():
             setattr(self, name, client)
+        self.arm = self.clients[self.cell.arm.name]
         self.admin = None
         if self.cell.admin_driver and p.get(self.cell.admin) is not None:
             self.admin = Driven(
