@@ -26,23 +26,32 @@ stations. An admin port (sim only) loads racks, reports state and injects faults
   deck declared in code by the cell's folder (one folder per cell, a simulator or real hardware). On real
   hardware these would be taught positions. `simulator/config.py` is the physical truth; a test keeps the two
   in step.
-- `operations.py`: labware operations from device commands: `pick("3 A1")`, `place("scanner")`, `scan`, `weigh`,
-  `heat` (returns when the heater reports the target reached), `temperature`, `heater_off`.
-- `controller.py`: the service and the one owner of the hardware: one operation per piece of hardware at a time
+- `operations.py`: labware moves from arm commands, for any cell: `pick("3 A1")`, `place("scanner")`, `go`.
+- `cells/<cell>/operations.py`: the cell's operations (`home pick place scan weigh tare heat temperature
+  heater_off rack_map` for simulator01), each an `@operation` function over the labware moves and the cell's
+  devices (`heat` returns when the heater reports the target reached).
+- `controller.py`: the service, for any cell, and the one owner of the hardware: it runs the cell's operations, one operation per piece of hardware at a time
   (a second request is refused, not queued) and a fault latch (arm fault, lost reply or lost vial: everything is
   refused until `clear_fault`). It makes no decisions about samples.
 - `api.py`: newline-delimited JSON on :8700, e.g. `{"cmd": "pick", "where": "3 A1"}` -> `{"ok": true, ...}`.
-- `capabilities.py`: the declarations and their reflection. `library/kinds.py` holds the kinds of device and their
-  commands (`@device_type`, `@command`), `library/protocols.py` the wire protocols, `library/hardware/` the
-  hardware modules (each implements a kind's commands in its own protocol, `@hardware`), `library/labware.py`
-  the rack types; a cell (`cells/<cell>/`) declares its
-  deck and its device instances (type, station, ports, settings such as the heater's range); every operation has
-  an `@operation` (parameters, results, an example). `reflect(cell)` reads them back into one capability model. The controller's locks and request checks come from it.
+- `capabilities.py`: the declarations and their reflection. `kinds.py` holds the kinds of device and their
+  commands (`@device_type`, `@command`: arm, balance, heater, code reader, with PyLabRobot's method names),
+  and `labware.py` the rack types; a cell (`cells/<cell>/`) declares its
+  deck, its device instances (kind, driver, station, ports, settings such as the heater's range), what its drivers'
+  errors mean to the controller, and its operations,
+  each with an `@operation` (parameters, results, an example). `reflect(cell)` reads them back into one capability model. The controller's locks and request checks come from it.
 - `cell.py` + `mcp_server.py`: the cell describes itself. An MCP endpoint (FastAPI, official MCP SDK) on :8710
   in the same process publishes `describe_cell` (the model in words: bays and rack geometry, instruments, their
-  operations and limits), `rack_inventory`, and the model as data (`/capabilities`); the planning agent takes its
-  knowledge of the cell from there.
+  operations and limits), `rack_inventory`, `describe_configuration` (everything declared and how the devices
+  are reached, for a person verifying the configuration through the agent), and the model as data
+  (`/capabilities`); the planning agent takes its knowledge of the cell from there.
 - `cli.py`: an interactive shell straight to the devices, for learning and debugging.
+
+**Drivers** (`plr_simulator_drivers`): the simulator's devices driven in PyLabRobot's driver pattern, one plain class
+per device (`WorkcellArm`, `WorkcellBalance`, `WorkcellHeater`, `WorkcellCodeReader`) on `pylabrobot.io`, with their
+own exceptions. The package knows nothing of the controller; a cell names a driver for each device, and could as well
+name one of PyLabRobot's own (`docs/plr-drivers.md`). The controller translates a driver's exceptions into its own
+errors, as the cell declares, so its fault latch does not depend on whose driver it is.
 
 **Rack jobs are workflows, not controller code.** Which vials, in what order, how many scan retries, what to do
 with a vial that will not read: an Orca workflow composes these from the controller's operations.

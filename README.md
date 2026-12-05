@@ -61,7 +61,9 @@ comparison can be run again on the simulator.
 default or Gemini, through [Pydantic AI](https://github.com/pydantic/pydantic-ai)'s agent loop (pick the model under ⚙ in the
 window). It learns the cell from the cell: the controller's MCP endpoint publishes `describe_cell` (bays, racks,
 instruments, the steps and their limits) and `rack_inventory` (what is on the deck now), and the agent's MCP
-client offers them to the AI next to its own tools. With that it hands in a
+client offers them to the AI next to its own tools. Asked to "describe the workcell", it reports the cell's
+whole configuration from `describe_configuration` (every device with the code that drives it, its protocol,
+ports and settings, every operation with its parameters and limits), so a person can check the setup. With that it hands in a
 **workflow spec**: data, never code, built from a fixed menu of steps (scan, weigh, heat) and per-vial rules ("skip
 the heat for vials under 2 g", "heat codes starting with 10 to 80 C"), with vials going to the wells the person
 names, in another rack or the same one ("swap row A with row H"). Plain code does everything that has to be
@@ -98,13 +100,14 @@ requests, API), its MCP endpoint (tools and REST, on the live stack) and the wor
 | Part | State |
 |---|---|
 | `simulator` | tested |
+| `plr_simulator_drivers` (PyLabRobot-style drivers for the simulator's devices; see `docs/plr-drivers.md`) | tested against the simulator, without the controller |
 | `controller` (deck, operations, service, API, MCP endpoint, CLI; see [its README](src/controller/README.md)) | tested against the simulator |
 | `agent/scheduler` (Orca drivers, devices, Orca embedded) | drivers tested against the simulator in Orca 2.3.0's environment (`make orca-test`); compiled plans run live through the controller to the simulator |
 | `agent` (planner, validator, compiler, window) | tested without the API (a scripted stand-in) and against the simulator; plans run live on the simulator |
 | `ros2/` | scene tested on the Mac; runs in the container (`ros2/docker`) or the UTM VM (`ros2/vm`) |
 
 ## Docs
-See `docs/architecture.md`, `docs/orca-integration.md`, `docs/simulator-vm.md`, `docs/assumptions.md` and
+See `docs/architecture.md`, `docs/orca-integration.md`, `docs/plr-drivers.md`, `docs/simulator-vm.md`, `docs/assumptions.md` and
 `docs/provenance.md`.
 
 ## Possible improvements
@@ -116,7 +119,7 @@ planned.
    this cell: every bay holds the same rack (`controller/cells/simulator01/deck.py` puts `SBS96` in each). A plan
    could name the rack it places in each bay, from the rack types the controller publishes.
 2. **A library of known hardware and labware, and more cells.** The controller already keeps each cell in its own
-   folder (`controller/cells/simulator01/`) and the kinds of device and rack types in `controller/library/`. Next:
+   folder (`controller/cells/simulator01/`) and the kinds of device and rack types beside them (`controller/kinds.py`, `controller/labware.py`). Next:
    each device type declares the operations it offers, with its native parameter ranges and results, so the
    controller dispatches an operation to whichever instance offers it and a cell could have two heaters or another
    balance just by declaring them; vial types next to the rack types; further cells (another simulator, real

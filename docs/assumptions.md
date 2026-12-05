@@ -19,6 +19,8 @@ instrument. Everything below is invented for the simulator, or follows a public 
 - Balance, scanner and heater protocols are generic placeholders, framed accept-then-complete: `<id>,<command>`
   -> `<id>,ACK` at once, then `<id>,<reply>` when the command finishes; requests run concurrently. The
   controller gives up on an instrument that does not acknowledge within 5 s.
+- The balance has one zero command (`Z`), so the balance kind's `zero` and `tare` (PyLabRobot's names) do the same
+  thing on it.
 - Heater well (`simulator/config.py:HeaterSpec`): every number is invented. Ambient 22 C; set range 25-100 C;
   heats or cools at most 2 C per simulated second, with a first-order lag (time constant 5 s) near the target;
   STABLE after 3 s within 0.5 C of the target; cools back toward ambient when off. The vial is set down in the

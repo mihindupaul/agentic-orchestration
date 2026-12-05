@@ -18,14 +18,14 @@ and the safe, grip and dock heights), and the labware operations built on it.
 | File | What it does |
 |---|---|
 | `deck.py` | bay, well and station names -> coordinates and heights (`Deck`, `Bay`, `Station`) |
-| `labware.py` | `RackType`: a rack's rows, columns, well names and well positions, defined once |
-| `cells/` | one folder per cell, a simulator or real hardware; `cells/simulator01/` is the only one for now: its deck, devices (ports, settings) and demo deck |
-| `library/` | known hardware and labware, for any cell: `kinds.py` (kinds of device and their commands, `@device_type`, `@command`), `protocols.py` (wire protocols), `hardware/` (modules: a kind implemented in a protocol, `@hardware`), `labware.py` (`SBS96`) |
-| `devices.py` | the cell's devices connected, one hardware module each (optional `trace` callback: every line sent and its reply) |
-| `operations.py` | `Workcell`: pick, place, scan, weigh, heat ... by name |
-| `controller.py` | the service: one owner of the hardware, one operation at a time, a fault latch |
+| `labware.py` | `RackType`: a rack's rows, columns, well names and well positions, defined once; the known rack types (`SBS96`) |
+| `kinds.py` | the kinds of device and their commands (`@device_type`, `@command`: arm, balance, heater, code reader, with PyLabRobot's method names); the drivers are a package of their own, `src/plr_simulator_drivers` (`docs/plr-drivers.md`) |
+| `cells/` | one folder per cell, a simulator or real hardware; `cells/simulator01/` is the only one for now: its deck, devices (ports, settings), operations (`@operation`) and demo deck |
+| `devices.py` | the cell's devices connected, one driver each, its exceptions translated into the controller's errors (`Driven`) (optional `trace` callback: every line sent and its reply) |
+| `operations.py` | `Workcell`: the labware moves of any cell (pick, place, go by name), and `run()` for a cell's operation without the service |
+| `controller.py` | the service, for any cell: one owner of the hardware, one operation at a time, a fault latch; it runs the cell's operations |
 | `api.py`, `__main__.py` | the service's JSON-lines API (`make ctl`, port 8700) and its one-shot client |
-| `capabilities.py` | the `@device` and `@operation` decorators, and `reflect()`: the capability model read back from them |
+| `capabilities.py` | the declarations (`@device_type`, `@command`, `@operation`, `Instance`, `Cell`) and `reflect()`: the capability model read back from them |
 | `cell.py` | the capability model in words for a planner (`describe_cell`), and the demo deck (`DemoCell`) |
 | `mcp_server.py` | the MCP endpoint (`make ctl`, port 8710): the cell describes itself to the planning agent |
 | `cli.py` | an interactive shell straight to the devices, showing every wire line (`make cli`) |
@@ -45,11 +45,16 @@ python -m controller do scan
 **The MCP endpoint** is how the planning agent learns the cell. MCP (Model Context Protocol) is a standard way for
 an AI application to find and call tools another program offers; `make ctl` serves one at
 `http://127.0.0.1:8710/mcp/` (a FastAPI app with the official MCP SDK), in the service's own process. Its tools:
-`describe_cell` (bays, rack geometry, instruments, their operations and limits) and `rack_inventory(bay)`
-(which wells hold vials now). The same answers as plain REST, to look at by hand, and the capability model
-itself as data:
+`describe_cell` (bays, rack geometry, instruments, their operations and limits), `rack_inventory(bay)`
+(which wells hold vials now) and `describe_configuration` (everything declared, for a person checking that the
+cell is configured correctly: every device with its kind, the driver class that drives it, its
+ports with their numbers, station and settings; every operation with its device, parameters, ranges,
+units, results and an example; the deck; and how the controller reaches the devices now). Ask the agent to
+"describe the workcell" and it reports this in full. The same answers as plain REST, to look at by hand, and the
+capability model itself as data:
 ```
 curl 127.0.0.1:8710/describe
+curl 127.0.0.1:8710/configuration
 curl 127.0.0.1:8710/capabilities          # also: python -m controller do capabilities
 curl 127.0.0.1:8710/racks/3
 ```
@@ -59,19 +64,21 @@ curl 127.0.0.1:8710/racks/3
 What the cell can do is declared where it is implemented, and read back by reflection: nothing is written down a
 second time. Four places, each saying one thing:
 ```python
-# library/kinds.py: a kind of device and the commands any device of the kind answers, whoever made it
+# kinds.py: a kind of device, what any device of the kind can be asked (PyLabRobot's method names)
 @device_type("heater", role="instrument")
-class Heater(Hardware):
+class Heater(Device):
     @command
-    async def heat(self, celsius) -> float: ...
+    async def set_temperature(self, temperature: float) -> float: ...
 
-# library/hardware/heater.py: a module that implements the kind, every command, in the protocol it speaks
-@hardware(protocol=TaggedConn, ports=("line",))
-class HeaterClient(Heater):
-    async def heat(self, celsius):
-        reply = await self.line.ask(f"HEAT,{num(celsius)}") ...
+# src/plr_simulator_drivers/heater.py: the simulator's heater driver, a plain PyLabRobot-style class (it knows
+# nothing of the controller; one of PyLabRobot's own drivers could stand here)
+class WorkcellHeater:
+    def __init__(self, host, port=5003, timeout=30.0, name="heater", trace=None): ...
+    async def set_temperature(self, temperature):    # completes when the heater reports it reached
+        reply = await self.line.ask(f"HEAT,{num(temperature)}") ...
 
-# controller.py: an operation, which device it occupies, its parameters, results and an example result
+# cells/simulator01/operations.py: an operation of this cell, which device it occupies, its parameters, results
+# and an example result; the function runs it on the cell's Workcell
 @operation(
     uses="heater",
     description="Heat the vial in the heater well; completes when ...",
@@ -79,26 +86,32 @@ class HeaterClient(Heater):
     results=[Result("target", "number", unit="C"), Result("celsius", "number", unit="C")],
     example={"target": 40.0, "celsius": 40.0},
 )
-async def _op_heat(self, celsius): ...
+async def heat(workcell, celsius):
+    current = await workcell.dev.heater.set_temperature(celsius) ...
 
-# cells/simulator01/devices.py: this cell's heater, where it stands, how to reach it, its own range
-Instance("heater", HeaterClient, "heats the vial standing in its well; ...", station="heater",
-         ports={"line": "heater"}, settings={"celsius": (25, 100)})
+# cells/simulator01/devices.py: this cell's heater, its kind and driver, where it stands, how to reach it (the
+# driver's port argument -> the cell's port), its own range; and what the drivers' errors mean here
+Instance("heater", Heater, WorkcellHeater, "heats the vial standing in its well; ...", station="heater",
+         ports={"port": "heater"}, settings={"celsius": (25, 100)})
+ERRORS = ((ArmError, ArmFault), (SimulatorDeviceError, DeviceError))
 ```
 A cell's folder (`cells/<cell>/__init__.py`) gathers its deck, devices, ports and demo deck into one `CELL`;
 `cells.DEFAULT` is the one the controller runs (only `simulator01` for now). Another simulator or real hardware is
-another folder, using the same library or adding to it. `capabilities.reflect(cell)` collects everything into one
+another folder, using the same kinds and rack types or adding to them. `capabilities.reflect(cell)` collects everything into one
 model. From it come the controller's
 locks (which hardware an operation occupies), the checks on every request (heat at 150 C is refused before the
-heater is asked), the planner's `describe_cell`, and the `capabilities` the controller publishes. An `_op_` method
-without `@operation`, a declaration that does not match its method, a device standing at a station the deck does
-not have, or a limit no device setting gives is an error, not a silent gap. So is a hardware module that leaves
-a command of its kind out, or a device whose ports are not the module's.
+heater is asked), the planner's `describe_cell`, and the `capabilities` the controller publishes. A public async
+function in a cell's `operations.py` without `@operation`, a declaration that does not match its function, a device standing at a station the deck does
+not have, or a limit no device setting gives is an error, not a silent gap. So is a driver that leaves a command
+of its kind out, or a port the driver does not take. MCP publishes the controller's operations, never
+device methods; each device's kind and driver are published for information.
 
-Hardware from another maker, speaking another dialect, is another module of the same kind: it overrides the
-kind's commands in its own protocol (an existing one of `library/protocols.py`, or a new class there with `open`,
-`ask` and `close`), and a cell declares it in place of the old one. The controller's operations call only the
-kind's commands, so nothing else changes.
+**The drivers** live outside the controller, in `src/plr_simulator_drivers` (`docs/plr-drivers.md`): one plain
+class per device in PyLabRobot's driver pattern, with the commands of its kind, async `setup()` / `stop()`, every
+byte through `pylabrobot.io`, and exceptions of its own. A driver does not subclass the kind; reflection checks it
+has the commands. Other hardware is another driver of the same kind (one of PyLabRobot's own, where its methods
+match the kind's, or a new one), declared in a cell in place of the old one together with what its errors mean.
+The cell's operations call only the kind's commands, so nothing else changes.
 
 **The workcell shell** talks to the devices directly and prints each line it sends with the reply, so you see a
 name like `3 A1` turn into coordinates. Stop `make ctl` first: the shell does not go through the service.

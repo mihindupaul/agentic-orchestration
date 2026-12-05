@@ -24,7 +24,7 @@ Built step by step:
 |---|---|
 | `spec.py` | the `WorkflowSpec`: the only shape a plan can take (processes, steps from a fixed menu, rules) |
 | `inventory.py` | where the deck state comes from: the live controller, or a fixed demo deck |
-| `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready` (the cell's, `describe_cell` and `rack_inventory`, come from the controller over MCP) |
+| `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready` (the cell's, `describe_cell`, `rack_inventory` and `describe_configuration`, come from the controller over MCP) |
 | `planner.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
 | `validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
@@ -45,7 +45,9 @@ in our code.
   to submit. It describes the job and the reasons, not a script of every case, and nothing about this cell.
 - the **tools**: each one is a name, a description and an input schema. The AI chooses a tool by its
   description, so the description says what the tool is for and when to use it. What the AI needs to know comes
-  from the cell itself: the controller's MCP endpoint publishes `describe_cell` and `rack_inventory`, and
+  from the cell itself: the controller's MCP endpoint publishes `describe_cell` and `rack_inventory` (and
+  `describe_configuration`, the whole configuration, which the AI reports when asked to describe the
+  workcell), and
   Pydantic AI's MCP client (`MCPToolset`) offers them to the AI next to the agent's own tools (`tools.py`): how
   it hands in its result (`submit_workflow`) and how it says the result is final (`mark_plan_ready`). With the
   demo deck, the window serves the same MCP endpoint itself, over a fixed deck.

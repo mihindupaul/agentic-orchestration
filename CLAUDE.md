@@ -18,15 +18,16 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | Path | What | Read before changing it |
 |---|---|---|
 | `src/simulator/` | the device simulator (stdlib only) | `docs/assumptions.md` |
-| `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices, ports), the library of known hardware and labware (`library/`: kinds of device, wire protocols, hardware modules, rack types), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
+| `src/plr_simulator_drivers/` | PyLabRobot-style drivers for the simulator's devices (arm, balance, heater, code reader, admin channel); PyLabRobot and stdlib only, never imports the controller | `docs/plr-drivers.md` |
+| `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices (kind + driver), ports, operations, what driver errors mean), the kinds of device (`kinds.py`), rack types (`labware.py`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
 | `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` | its `README.md` |
 | `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded (`runtime.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
 | `examples/agent_requests/` | example requests as text files (`# expect: plan` or `no plan`) | its `README.md` |
 | `tests/` | one folder per package, the real stack in-process | the testing pattern below |
 
-Controller service details: `run(op, **args)` for `home pick place scan weigh tare heat temperature heater_off
-rack_map`. A second request for busy hardware -> `ControllerBusy`; arm fault, timeout or lost vial latch a fault
+Controller service details: `run(op, **args)` for the cell's operations (`cells/simulator01/operations.py`: `home
+pick place scan weigh tare heat temperature heater_off rack_map`). A second request for busy hardware -> `ControllerBusy`; arm fault, timeout or lost vial latch a fault
 until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well -> `GripperEmpty` (not a fault).
 
 ## Commands
@@ -81,13 +82,21 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - The agent plans only: the model outputs a `WorkflowSpec` (data, never code), plain code validates and compiles
   it, a person approves it, and no model is called while a plan runs.
 - The agent carries no description of the cell: what the cell is, its limits and its deck come from the
-  controller's MCP endpoint (`describe_cell`, `rack_inventory`). Cell facts are declared in the controller, never
+  controller's MCP endpoint (`describe_cell`, `rack_inventory`; `describe_configuration` for a person verifying
+  the configuration). Cell facts are declared in the controller, never
   in the agent, its spec schema or its prompt (the validator checks a spec against the published model): a cell's
-  deck, devices, ports and settings in its folder (`controller/cells/<cell>/`), kinds of device, protocols, hardware modules and rack
-  types in the library (`controller/library/`), and an `@operation` on every `_op_` method.
-- Python >= 3.10; stdlib only for the simulator. The controller's operations, devices and JSON API stay stdlib;
-  its MCP endpoint uses FastAPI, uvicorn and the official MCP SDK (`mcp`). Time-dependent tests use
-  `Timing(time_scale=5000)`.
+  deck, devices, ports and settings in its folder (`controller/cells/<cell>/`), kinds of device in
+  `controller/kinds.py`, rack types in `controller/labware.py`, the simulator's device drivers in `src/plr_simulator_drivers/`, and its operations in
+  `controller/cells/<cell>/operations.py`, an `@operation` on each.
+- Python >= 3.10; stdlib only for the simulator. The controller's operations and JSON API stay stdlib; its MCP
+  endpoint uses FastAPI, uvicorn and the official MCP SDK (`mcp`). Device drivers follow PyLabRobot's
+  device-driver guide (`docs/plr-drivers.md`): one plain class per device with the commands of one of our kinds
+  (`controller/kinds.py`, PyLabRobot's method names and units), all I/O through `pylabrobot.io`, a module
+  logger, their own exceptions (a cell maps them to the controller's errors, `Cell.errors`); no PLR
+  frontend/backend classes (deprecated), never a driver for a real instrument in this repo, though a cell may
+  declare one of PyLabRobot's own drivers. `plr_simulator_drivers` never imports the controller. PyLabRobot is pinned
+  to the commit Orca's driver layer pins (`pyproject.toml`). MCP publishes operations, not device methods.
+  Time-dependent tests use `Timing(time_scale=5000)`.
 - Every geometry or protocol guess is listed in `docs/assumptions.md`; add yours there.
 - Secrets stay out of the repository (keys live in the user's Qt settings); never print or commit an API key.
 
