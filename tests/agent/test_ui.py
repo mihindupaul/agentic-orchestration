@@ -1083,7 +1083,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
         return QDialog.Accepted
 
     monkeypatch.setattr(workers, "plan_workflow", planner)
-    monkeypatch.setattr(w, "show_centered", person)
+    monkeypatch.setattr(w, "ask_in_chat", person)
     worker = RealPlanWorker("which rack?", DemoInventory(), model="anthropic:test")
     worker.ask_rack.connect(w.answer_rack, Qt.BlockingQueuedConnection)
     worker.start()
@@ -1098,7 +1098,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
         "bay 4 holds a sbs24 rack with 3 vial(s) (A1, C1, B2)",
     )
 
-    monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Rejected)
+    monkeypatch.setattr(w, "ask_in_chat", lambda dialog: QDialog.Rejected)
     box = _deck_question((4, None, None), (6, None, None))
     w.answer_rack(box)  # the person cancels: no answer
     assert "answer" not in box and w.activity[-1] == (
@@ -1144,7 +1144,7 @@ def test_closing_the_window_while_the_planner_works_ends_it_first(
     w.planner = Stuck("anything", DemoInventory())
     w.planner.start()
     shown = []
-    monkeypatch.setattr(w, "show_centered", lambda dialog: shown.append(dialog) or 0)
+    monkeypatch.setattr(w, "ask_in_chat", lambda dialog: shown.append(dialog) or 0)
     w.close()
     assert not w.planner.isRunning()
     box = _deck_question((4, None, None))
@@ -1206,7 +1206,7 @@ def test_choosing_vials_picks_only_wells_that_hold_a_vial_and_is_told_apart_from
     d.headers["1"].click()  # column 1: A1-D1 hold vials
     assert d.selected() == ["A1", "B1", "C1", "D1", "A2"]
 
-    monkeypatch.setattr(w, "show_centered", lambda dialog: QDialog.Accepted)
+    monkeypatch.setattr(w, "ask_in_chat", lambda dialog: QDialog.Accepted)
     box = dict(q)
     w.answer_rack(box)
     assert box["answer"]["wells"] == ["A1"]
@@ -1286,7 +1286,7 @@ def test_one_dialog_asks_about_every_bay_at_once(window, monkeypatch):
             )
         return QDialog.Accepted
 
-    monkeypatch.setattr(w, "show_centered", person)
+    monkeypatch.setattr(w, "ask_in_chat", person)
     box = dict(q)
     w.answer_rack(box)
     assert set(box["answer"]) == {4, 6, 8}
@@ -1332,7 +1332,7 @@ def test_destination_and_transit_wells_are_picked_in_order_and_counted(
         dialog.buttons["A1"].click()
         return QDialog.Accepted
 
-    monkeypatch.setattr(w, "show_centered", person)
+    monkeypatch.setattr(w, "ask_in_chat", person)
     box = dict(q)
     w.answer_rack(box)
     assert box["answer"]["wells"] == ["C2", "A1"]
@@ -1360,3 +1360,56 @@ def test_a_stated_number_of_vials_is_what_the_person_picks(window):
     assert not d.ok.isEnabled() and d.count.text() == "2 of 3 wells picked"
     d.buttons["C1"].click()
     assert d.ok.isEnabled() and d.selected() == ["A1", "B1", "C1"]
+
+
+def test_a_rack_question_opens_as_a_card_in_the_conversation(window):
+    """No popup: the question is a card in the conversation pane with Answer and Skip; the window waits for it,
+    and the card leaves the page once answered. Closing the window skips an open card."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+    from agent.rack_dialogs import RackDeckDialog
+
+    w, app = window
+    seen = {}
+
+    def person(press):
+        def act():
+            card = w.card
+            buttons = card.findChild(QDialogButtonBox)
+            seen.update(
+                in_page=card.parent() is w.card_slot,
+                window=card.isWindow(),
+                labels=(
+                    buttons.button(QDialogButtonBox.Ok).text(),
+                    buttons.button(QDialogButtonBox.Cancel).text(),
+                ),
+            )
+            if press == "answer":
+                card.panels[4].kind.setCurrentIndex(
+                    card.panels[4].kind.findData("sbs24")
+                )
+                buttons.button(QDialogButtonBox.Ok).click()
+            else:
+                buttons.button(QDialogButtonBox.Cancel).click()
+
+        QTimer.singleShot(0, act)
+
+    person("answer")
+    card = RackDeckDialog(_deck_question((4, None, None)), w)
+    assert w.ask_in_chat(card) == QDialog.Accepted
+    assert seen == {"in_page": True, "window": False, "labels": ("Answer", "Skip")}
+    assert card.answer()[4]["rack_type"] == "sbs24"
+    assert w.card is None and card.parent() is None  # off the page
+
+    person("skip")
+    assert (
+        w.ask_in_chat(RackDeckDialog(_deck_question((4, None, None)), w))
+        == QDialog.Rejected
+    )
+
+    QTimer.singleShot(0, w.close)  # the window closes while the card waits: skipped
+    assert (
+        w.ask_in_chat(RackDeckDialog(_deck_question((4, None, None)), w))
+        == QDialog.Rejected
+    )

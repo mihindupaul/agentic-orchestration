@@ -9,6 +9,8 @@ the person about the deck (`tools.RackAsker`).
                    each shown next to its vial) or where they wait during a swap
 
 The AI's question heads every dialog in a prominent banner, so the person keeps the context of the conversation.
+The window shows them as cards in the conversation pane, under the last message (`Window.ask_in_chat`), with
+Answer and Skip in place of OK and Cancel.
 """
 
 from __future__ import annotations

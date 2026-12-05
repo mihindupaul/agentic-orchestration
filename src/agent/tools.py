@@ -15,7 +15,7 @@ description of the cell; what stands on the deck comes from the person:
   mark_plan_ready   say the accepted spec is the plan to run: nothing left for the person to decide. Only then
                     does the application offer the plan for approval and the run
   ask_rack_setup    when the request does not say what stands in some bays, ask the person about all of them at once:
-                    the window shows one dialog, a tab per bay (rack type, a grid of wells to click). The answers are
+                    the window shows one card in the conversation, a tab per bay (rack type, a grid of wells to click). The answers are
                     the racks' contents: they go into the spec (`racks`), the deck the plan relies on (the cell
                     cannot see its racks)
   ask_vial_selection  let the person pick wells of a bay in the same grid: which vials to work on (source: only wells
