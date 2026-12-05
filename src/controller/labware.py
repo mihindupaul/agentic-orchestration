@@ -1,4 +1,4 @@
-"""Labware: the racks that stand in the bays, defined once.
+"""Labware: the racks that stand in the bays, defined once, and the known rack types (`SBS96`).
 
 A bay is the cell's (a fixed place on the deck, `deck.Bay`); the rack standing in it is labware, with its own
 grid of wells. Everything that needs a rack's layout uses this one definition: the controller to turn "3 A1" into
@@ -66,3 +66,7 @@ class RackType:
 
     def as_dict(self) -> dict:
         return {"rows": self.rows, "cols": self.cols, "pitch": self.pitch}
+
+
+# Known rack types. A cell's deck says which one stands in each bay (`cells/<cell>/deck.py`).
+SBS96 = RackType("sbs96", rows=8, cols=12, pitch=9.0)  # SBS footprint, 96 wells

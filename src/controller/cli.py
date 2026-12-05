@@ -175,17 +175,17 @@ class WorkcellShell(cmd.Cmd):
     # ------------------------------------------------------------ instruments
     def do_scan(self, _):
         """scan                Read the 2D code of the vial in the code reader."""
-        code = self.do(self.cell.scan())
+        code = self.do(self.cell.run("scan"))["code"]
         self.say(f"code: {code}" if code else "scan failed: no read")
 
     def do_heat(self, arg):
         """heat <C>            Heat the heater well (25-100 C); returns when the heater reports it stable there."""
-        r = self.do(self.cell.heat(float(arg)))
+        r = self.do(self.cell.run("heat", celsius=float(arg)))
         self.say(f"reached {r['target']:g} C (now {r['celsius']:.1f} C)")
 
     def do_temp(self, _):
         """temp                Heater temperature, target and state (OFF, HEATING or STABLE)."""
-        r = self.do(self.cell.temperature())
+        r = self.do(self.cell.run("temperature"))
         target = "off" if r["target"] is None else f"target {r['target']:g} C"
         self.say(f"heater {r['celsius']:.1f} C, {target}, {r['state']}")
 
@@ -193,16 +193,17 @@ class WorkcellShell(cmd.Cmd):
         """heater off          Switch the heater off; the well cools back toward room temperature."""
         if arg.strip().lower() != "off":
             raise ValueError("usage: heater off")
-        self.do(self.cell.heater_off())
+        self.do(self.cell.run("heater_off"))
         self.say("heater off")
 
     def do_weigh(self, _):
         """weigh               Wait for a stable reading and print it."""
-        self.say(f"weight: {self.do(self.cell.weigh()):.5f} g")
+        grams = self.do(self.cell.run("weigh"))["grams"]
+        self.say(f"weight: {grams:.5f} g")
 
     def do_tare(self, _):
         """tare                Zero the balance."""
-        self.do(self.cell.tare())
+        self.do(self.cell.run("tare"))
         self.say("balance tared")
 
     def do_status(self, _):

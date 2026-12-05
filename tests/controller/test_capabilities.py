@@ -1,5 +1,6 @@
 """The capability model: declared with decorators, read back by reflection, and used by the controller itself."""
 
+import dataclasses
 import inspect
 
 import pytest
@@ -12,25 +13,28 @@ from controller.capabilities import (
     Result,
     commands,
     device_type,
-    hardware,
     operation,
     operations,
+    operations_in,
     reflect,
 )
 from controller.cells import DEFAULT
-from controller.controller import RESOURCE, Controller
+from controller.cells.simulator01 import operations as simulator01_operations
 
 from test_controller import with_ctl  # the same live stack as the controller tests
 
 
 def test_every_operation_and_device_is_declared_and_fits_the_deck():
     model = reflect(DEFAULT)
-    methods = {
-        n.removeprefix("_op_")
-        for n, _ in inspect.getmembers(Controller, inspect.isfunction)
-        if n.startswith("_op_")
+    functions = {
+        n
+        for n, fn in vars(simulator01_operations).items()
+        if inspect.iscoroutinefunction(fn)
+        and fn.__module__ == simulator01_operations.__name__
     }
-    assert set(model.operations) == methods
+    assert (
+        set(model.operations) == functions
+    )  # every operation the cell's operations.py defines
     assert set(model.devices) == {"arm", "scanner", "balance", "heater"}
     assert {d.station for d in model.devices.values() if d.role == "instrument"} == {
         "scanner",
@@ -46,7 +50,11 @@ def test_every_operation_and_device_is_declared_and_fits_the_deck():
         op
     ) in model.operations.values():  # each example answers with the results it declares
         assert set(op.example) == {r.name for r in op.results}, op.name
-    assert RESOURCE == {name: op.uses for name, op in model.operations.items()}
+    assert (
+        DEFAULT.operation("heat") is simulator01_operations.heat
+    )  # what the controller runs
+    # the hardware the operations occupy: the controller's locks, one per device
+    assert {op.uses for op in model.operations.values()} - {None} == set(model.devices)
 
 
 def test_the_model_is_data_for_code():
@@ -66,98 +74,150 @@ def test_the_model_is_data_for_code():
 
 
 def test_an_undeclared_operation_is_an_error_not_a_gap():
-    class Sloppy(Controller):
-        async def _op_shake(self) -> dict:
-            return {}
+    import types
 
-    with pytest.raises(TypeError, match="_op_shake has no @operation"):
-        operations(Sloppy)
+    sloppy = types.ModuleType("sloppy_operations")
+    exec("async def shake(workcell):\n    return {}", sloppy.__dict__)
+    sloppy.shake.__module__ = "sloppy_operations"
+    with pytest.raises(TypeError, match="sloppy_operations.shake has no @operation"):
+        operations_in(sloppy)
+    twice = dataclasses.replace(DEFAULT, operations=DEFAULT.operations * 2)
+    with pytest.raises(ValueError, match="declares 'home' twice"):
+        operations(twice)
 
 
 def test_a_declaration_must_match_the_method():
     with pytest.raises(ValueError, match="do not match"):
 
         @operation(uses="heater", description="x", params=[Param("kelvin", "number")])
-        async def _op_heat(self, celsius): ...
+        async def heat(workcell, celsius): ...
 
     with pytest.raises(ValueError, match="role must be"):
         device_type("shaker", role="mixer")
 
 
+def with_device(name: str, **changes) -> Cell:
+    """The default cell with device `name` declared differently."""
+    changed = dataclasses.replace(DEFAULT.instance(name), **changes)
+    devices = tuple(changed if d.name == name else d for d in DEFAULT.devices)
+    return dataclasses.replace(DEFAULT, devices=devices)
+
+
 def test_a_cell_declares_its_devices_and_their_settings():
-    """What a cell declares is checked when it is reflected: stations on the deck, a type for every device, and
+    """What a cell declares is checked when it is reflected: stations on the deck, a kind for every device, and
     the settings its operations take their limits from."""
-    import dataclasses
+    from controller.kinds import Heater
+    from plr_simulator_drivers import WorkcellHeater
 
-    from controller.library.hardware import HeaterClient
-
-    def with_heater(**changes) -> Cell:
-        heater = dataclasses.replace(DEFAULT.instance("heater"), **changes)
-        devices = tuple(heater if d.name == "heater" else d for d in DEFAULT.devices)
-        return dataclasses.replace(DEFAULT, devices=devices)
-
-    hotter = reflect(with_heater(settings={"celsius": (25, 150)}))
+    hotter = reflect(with_device("heater", settings={"celsius": (25, 150)}))
     assert (
         hotter.operations["heat"].params[0].maximum == 150
     )  # this cell's heater, not the operation
     with pytest.raises(ValueError, match="declares no 'celsius' setting"):
-        reflect(with_heater(settings={}))
+        reflect(with_device("heater", settings={}))
     with pytest.raises(ValueError, match="stands at 'fridge'"):
-        reflect(with_heater(station="fridge"))
+        reflect(with_device("heater", station="fridge"))
     with pytest.raises(ValueError, match="an instrument has a station"):
-        reflect(with_heater(station=None))
+        reflect(with_device("heater", station=None))
     with pytest.raises(TypeError, match="no @device_type"):
-        reflect(with_heater(type=object))
-    assert DEFAULT.instance("heater").type is HeaterClient and DEFAULT.admin == "admin"
+        reflect(with_device("heater", kind=object))
+    heater = DEFAULT.instance("heater")
+    assert heater.kind is Heater and heater.driver is WorkcellHeater
+    assert DEFAULT.admin == "admin"
     assert isinstance(DEFAULT.instance("arm"), Instance)
 
 
-def test_a_hardware_module_implements_every_command_of_its_kind_in_its_own_protocol():
-    """A module is a kind (its commands) plus a protocol (its connections): one that leaves a command out is
-    refused when it is declared, and another protocol is one argument of `@hardware`."""
-    from controller.library.hardware import HeaterClient
-    from controller.library.kinds import Heater
-    from controller.library.protocols import LineConn, TaggedConn
+def test_a_driver_is_any_plain_class_with_the_commands_of_its_kind():
+    """A driver need not subclass the kind or know the controller: it has the kind's commands and setup / stop,
+    and takes its ports as constructor arguments. One that leaves a command out, or takes no such port argument,
+    is refused when the cell is reflected."""
+    from controller.kinds import Arm, Balance
+    from plr_simulator_drivers import WorkcellArm
 
-    assert commands(Heater) == ["status", "heat", "off", "temperature"]
+    assert commands(Arm)[:3] == ["setup", "stop", "enable"]
+    assert not issubclass(WorkcellArm, Arm)
+
+    class HalfBalance:  # a driver with no read_weight
+        def __init__(self, port: int): ...
+
+        async def setup(self): ...
+
+        async def stop(self): ...
+
+        async def zero(self): ...
+
+        async def tare(self): ...
+
     with pytest.raises(
-        TypeError, match="does not implement off, temperature of the heater kind"
+        ValueError, match="does not implement read_weight of the balance kind"
     ):
+        reflect(with_device("balance", driver=HalfBalance))
 
-        @hardware(protocol=TaggedConn)
-        class HalfHeater(Heater):
-            async def status(self): ...
+    class StubBalance(
+        Balance
+    ):  # subclassing the kind does not stand in for the commands
+        def __init__(self, port: int): ...
 
-            async def heat(self, celsius): ...
+    with pytest.raises(ValueError, match="does not implement setup, stop, zero"):
+        reflect(with_device("balance", driver=StubBalance))
+    with pytest.raises(ValueError, match="takes no dashboard"):
+        reflect(with_device("arm", ports={"dashboard": "arm_dashboard"}))
+    with pytest.raises(ValueError, match="the cell has no port bench"):
+        reflect(with_device("balance", ports={"port": "bench"}))
 
-    @hardware(protocol=LineConn, ports=("line",), timeout_s=5.0)
-    class PlainLineHeater(
-        HeaterClient
-    ):  # the same commands, over a one-at-a-time line protocol
-        pass
-
-    heater = Instance(
-        "heater", PlainLineHeater, "x", station="heater", ports={"line": "heater"}
-    )
-    client = heater.connect_to("127.0.0.1", {"heater": 1234})
-    assert isinstance(client.line, LineConn) and client.connections == {
-        "heater": client.line
-    }
-    assert (client.line.port, client.line.timeout_s) == (1234, 5.0)
     arm = DEFAULT.instance("arm").connect_to("127.0.0.1", DEFAULT.ports)
     assert set(arm.connections) == {"dashboard", "motion"}
-
-    import dataclasses
-
-    wrong = dataclasses.replace(DEFAULT.instance("heater"), ports={"port": "heater"})
-    cell = dataclasses.replace(
-        DEFAULT,
-        devices=tuple(wrong if d.name == "heater" else d for d in DEFAULT.devices),
+    assert (arm.dashboard.host, arm.dashboard.port) == (
+        "127.0.0.1",
+        DEFAULT.ports["arm_dashboard"],
     )
-    with pytest.raises(ValueError, match="has the ports line"):
-        reflect(cell)
-    with pytest.raises(TypeError, match="no @hardware"):
-        dataclasses.replace(wrong, type=Heater).connect_to("127.0.0.1", {})
+    assert arm.name == "arm" and not arm.motion.is_open
+
+
+def test_one_of_pylabrobots_own_drivers_can_be_declared_for_a_device():
+    """The kinds use PyLabRobot's method names, so a PyLabRobot driver fits a kind as it is: here its generic
+    serial code reader as this cell's scanner (declared only; there is no such reader on the simulator)."""
+    pytest.importorskip("pylabrobot")
+    from pylabrobot.generic.line_barcode_scanner import SerialBarcodeScanner
+
+    model = reflect(with_device("scanner", driver=SerialBarcodeScanner))
+    assert model.devices["scanner"].kind == "code_reader"
+    assert model.devices["scanner"].implementation.endswith(
+        "line_barcode_scanner.serial.SerialBarcodeScanner"
+    )
+
+
+def test_every_device_is_published_with_its_kind_and_driver():
+    model = reflect(DEFAULT)
+    assert [model.devices[n].kind for n in ("arm", "balance", "scanner", "heater")] == [
+        "scara_arm",
+        "balance",
+        "code_reader",
+        "heater",
+    ]
+    assert model.devices["balance"].implementation == (
+        "plr_simulator_drivers.balance.WorkcellBalance"
+    )
+    assert model.devices["balance"].ports == {"port": "balance"}
+    assert set(model.as_dict()["devices"][1]) >= {"kind", "implementation", "ports"}
+
+
+def test_driver_errors_reach_the_controller_as_its_own_errors():
+    """The drivers raise their own exceptions; the cell says what they mean, and the controller's fault latch
+    works on the meaning."""
+    from controller import ArmFault, DeviceError, DeviceTimeout
+    from controller.errors import DRIVER_ERRORS, translated
+    from plr_simulator_drivers import ArmError, NoReply, SimulatorDeviceError
+
+    mapping = DEFAULT.errors + DRIVER_ERRORS
+    assert isinstance(translated(ArmError("collided", "11"), mapping), ArmFault)
+    error = translated(SimulatorDeviceError("heater: ERR,RANGE", "RANGE"), mapping)
+    assert type(error) is DeviceError and error.code == "RANGE"
+    assert isinstance(translated(NoReply("no reply"), mapping), DeviceTimeout)
+    assert isinstance(translated(ConnectionResetError(), mapping), DeviceTimeout)
+    other = KeyError("x")
+    assert translated(other, mapping) is other  # not a driver's: left alone
+    # on the live stack: test_controller.py::test_arm_fault_latches_until_cleared
 
 
 def test_requests_are_checked_against_the_declaration_before_any_device_is_asked():

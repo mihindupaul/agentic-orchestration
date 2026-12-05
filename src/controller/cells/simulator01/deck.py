@@ -6,14 +6,14 @@ Z up from the deck. On a real cell these numbers are taught or calibrated, then 
 `config.py` is the physical truth for this simulated cell; `tests/controller/test_deck.py` fails until the two
 agree.
 
-Every bay holds the same rack for now (`library.labware.SBS96`: 8 x 12 wells at 9 mm); which rack stands in a
+Every bay holds the same rack for now (`labware.SBS96`: 8 x 12 wells at 9 mm); which rack stands in a
 bay belongs to the plan, a later step.
 """
 
 from __future__ import annotations
 
 from ...deck import Bay, Deck, Station
-from ...library.labware import SBS96
+from ...labware import SBS96
 
 ALONG_X = (-1, 0)  # column 1 -> 12 runs toward -X
 ACROSS_Y = (0, 1)  # row A -> H runs toward +Y

@@ -54,16 +54,18 @@ def test_one_tube_scan_weigh_heat():
         sim.admin({"cmd": "load_rack", "slot": 8, "barcode": "R8", "fill": []})
         await cell.pick("1 A1")
         await cell.place("scanner")
-        assert await cell.scan() == "R1-A1"
+        assert (await cell.run("scan"))["code"] == "R1-A1"
         await cell.pick("scanner")
         await cell.place("balance")
-        grams = await cell.weigh()
+        grams = (await cell.run("weigh"))["grams"]
         await cell.pick("balance")
         await cell.place("heater")
-        reached = await cell.heat(45)  # returns on the heater's completion
+        reached = await cell.run(
+            "heat", celsius=45
+        )  # returns on the heater's completion
         assert reached["target"] == 45.0 and abs(reached["celsius"] - 45) <= 0.5
-        assert (await cell.temperature())["stable"]
-        await cell.heater_off()
+        assert (await cell.run("temperature"))["stable"]
+        await cell.run("heater_off")
         await cell.pick("heater")
         await cell.place("8 D5")
         vial = sim.world.racks[8].wells[(3, 4)]

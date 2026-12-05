@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("pydantic")
 pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 from agent.inventory import DemoInventory  # noqa: E402
-from controller.library.labware import SBS96  # noqa: E402
+from controller.labware import SBS96  # noqa: E402
 
 ALL_WELLS = SBS96.wells()  # a full rack, as the demo cell's racks are
 from agent.spec import WorkflowSpec  # noqa: E402

@@ -2,30 +2,28 @@
 
 What a controller can do is stated where it is implemented, in four places:
 
-  @device_type("heater", role="instrument")        library/kinds.py: a kind of device and its commands, what the
-  class Heater(Hardware):                          controller may ask of any heater, whoever made it
-      @command
-      async def heat(self, celsius) -> float: ...
+  @device_type("heater", role="instrument")       kinds.py: a kind of device, its @command methods what
+  class Heater(Hardware): ...                      any device of the kind can be asked
 
-  @hardware(protocol=TaggedConn, ports=("line",))  library/hardware: a module that implements the kind, every
-  class HeaterClient(Heater):                      command overridden in the protocol it speaks (nothing about
-      async def heat(self, celsius): ...           any cell)
+  class WorkcellHeater: ...                       a driver (src/plr_simulator_drivers, or one of PyLabRobot's):
+                                                   a plain class with the kind's commands; it knows no controller
 
-  @operation(uses="heater", description="...",     controller.py: something a client may ask for, what it needs
-             params=[Param("celsius", "number", unit="C", limits="celsius")],    (limits: from the instance)
+  @operation(uses="heater", description="...",     cells/<cell>/operations.py: something a client may ask this
+             params=[Param("celsius", "number", unit="C", limits="celsius")],    cell for, what it needs
              results=[Result("celsius", "number", unit="C")], example={"target": 40.0, "celsius": 40.0})
-  async def _op_heat(self, celsius): ...
+  async def heat(workcell, celsius): ...                                         (limits: from the instance)
 
-  Cell(deck=..., devices=[Instance("heater", HeaterClient, station="heater", ports={"line": "heater"},
-                                    settings={"celsius": (25, 100)}), ...])
+  Cell(deck=..., devices=[Instance("heater", Heater, WorkcellHeater, station="heater",
+                                    ports={"port": "heater"}, settings={"celsius": (25, 100)}), ...],
+       errors=((SimulatorDeviceError, DeviceError), ...))
                                                    cells/<cell>: this cell's deck and devices, how to reach them
 
 `reflect(cell)` reads them back (Python's introspection: the decorators only attach a description to the class
 or the function) and builds one machine-readable model of the cell: the deck, the devices and the operations with
 their parameters, results and an example result. Everything else is derived from that model: which hardware an
 operation occupies (the controller's locks), the checks on a request's arguments, the description the planning
-agent reads over MCP, and, for Orca, the devices and drivers. Adding an operation means writing the method with its
-decorator; nothing else has to know.
+agent reads over MCP, and, for Orca, the devices and drivers. Adding an operation means writing the function with
+its decorator in the cell's `operations.py`; nothing else has to know.
 
 Stdlib only.
 """
@@ -116,6 +114,12 @@ class Device:
     role: str  # "arm" (moves vials) or "instrument" (works on the vial in front of it)
     description: str
     station: str | None = None  # the deck station an instrument stands at
+    kind: str = ""  # its kind of device, e.g. "balance"
+    implementation: str = ""  # the driver: the class that speaks the device's protocol
+    ports: dict = field(
+        default_factory=dict
+    )  # the driver's port argument -> the cell's port name
+    settings: dict = field(default_factory=dict)  # the instance's own settings (ranges)
 
 
 @dataclass(frozen=True)
@@ -151,25 +155,36 @@ class Operation:
 class DeviceType:
     kind: str  # "heater", "scara_arm" ...
     role: str  # "arm" (moves vials) or "instrument" (works on the vial in front of it)
+    cls: type = field(default=None, compare=False)  # the class that is the kind
+
+
+KINDS: dict = {}  # class -> DeviceType: what @device_type has declared
 
 
 def device_type(kind: str, *, role: str):
-    """Class decorator for a kind of device (`library/kinds.py`): what the controller can ask of any device of
-    this kind, whoever made it. Its methods marked `@command` are what every hardware module of the kind
-    implements."""
+    """Declares a class as a kind of device (`kinds.py`): what the controller can ask of any device of
+    this kind, whoever made it. Its methods marked `@command` are what every driver of the kind implements."""
     if role not in ("arm", "instrument"):
         raise ValueError(f"device type {kind}: role must be 'arm' or 'instrument'")
 
     def mark(cls):
-        cls.__device_type__ = DeviceType(kind, role)
+        KINDS[cls] = DeviceType(kind, role, cls)
         return cls
 
     return mark
 
 
+def kind_of(cls: type) -> DeviceType | None:
+    """The kind `cls` is or implements (the nearest declared class along its bases), or None."""
+    for base in getattr(cls, "__mro__", ()):
+        if base in KINDS:
+            return KINDS[base]
+    return None
+
+
 def command(fn):
-    """Marks a method of a device kind as a command: every hardware module of the kind overrides it in its own
-    protocol (`@hardware` refuses a module that does not)."""
+    """Marks a method of a device kind as a command: every driver declared for the kind must have it (`devices()`
+    refuses a cell whose driver does not)."""
     fn.__command__ = True
     return fn
 
@@ -184,73 +199,64 @@ def commands(cls) -> list:
     return names
 
 
-@dataclass(frozen=True)
-class Wiring:
-    """How a hardware module is reached: its protocol (a connection class of `library/protocols.py`), one
-    connection per port, and how long a reply may take."""
-
-    protocol: type
-    ports: tuple
-    timeout_s: float
-
-
-def hardware(*, protocol: type, ports: tuple = ("line",), timeout_s: float = 30.0):
-    """Class decorator for a hardware module of the library (`library/hardware/`): a class that implements a
-    kind of device, every one of its commands, in the protocol this module speaks."""
-
-    def mark(cls):
-        kind = getattr(cls, "__device_type__", None)
-        if kind is None:
-            raise TypeError(
-                f"{cls.__name__} implements no kind of device (@device_type)"
-            )
-        missing = [
-            n for n in commands(cls) if getattr(getattr(cls, n), "__command__", False)
-        ]
-        if missing:
-            raise TypeError(
-                f"{cls.__name__} does not implement {', '.join(missing)} of the {kind.kind} kind"
-            )
-        cls.__hardware__ = Wiring(protocol, tuple(ports), timeout_s)
-        return cls
-
-    return mark
+def missing_commands(driver: type, kind: type) -> list:
+    """The commands of `kind` that `driver` does not have. A driver need not subclass the kind: one of
+    PyLabRobot's own drivers qualifies by having the methods."""
+    out = []
+    for name in commands(kind):
+        method = getattr(driver, name, None)
+        if not callable(method) or getattr(method, "__command__", False):
+            out.append(name)  # absent, or the kind's own declaration
+    return out
 
 
 @dataclass(frozen=True)
 class Instance:
-    """One device of a cell: a hardware module of the library, its name in this cell, where it stands, how to
-    reach it, and its own settings (limits its operations take, e.g. {"celsius": (25, 100)})."""
+    """One device of a cell: its name in this cell, its kind (what the cell's operations may ask of it), the driver
+    that speaks its protocol, where it stands, how to reach it, and its own settings (limits its operations take,
+    e.g. {"celsius": (25, 100)}). The driver is any plain class with the kind's commands and async `setup` / `stop`:
+    one of `src/plr_simulator_drivers`, or one of PyLabRobot's own."""
 
     name: str
-    type: type  # a hardware module of the library, marked with @hardware
+    kind: type  # a kind of device (kinds.py, @device_type)
+    driver: type  # the class that drives it
     description: str
     station: str | None = (
         None  # the deck station an instrument stands at; the arm has none
     )
     ports: dict = field(
         default_factory=dict
-    )  # the module's port -> the cell's port name
+    )  # the driver's port argument -> the cell's port name, e.g. {"port": "heater"}
     settings: dict = field(default_factory=dict)
 
     @property
-    def kind(self) -> DeviceType:
-        declared = getattr(self.type, "__device_type__", None)
+    def device_type(self) -> DeviceType:
+        declared = KINDS.get(self.kind)
         if declared is None:
-            raise TypeError(f"{self.type.__name__} has no @device_type declaration")
+            what = getattr(self.kind, "__name__", repr(self.kind))
+            raise TypeError(
+                f"device {self.name}: {what} has no @device_type declaration"
+            )
         return declared
 
     @property
-    def wiring(self) -> Wiring:
-        declared = getattr(self.type, "__hardware__", None)
-        if declared is None:
-            raise TypeError(f"{self.type.__name__} has no @hardware declaration")
-        return declared
+    def implementation(self) -> str:
+        """The driver, e.g. 'plr_simulator_drivers.heater.WorkcellHeater'."""
+        return f"{self.driver.__module__}.{self.driver.__qualname__}"
 
     def connect_to(self, host: str, ports: dict, trace=None):
-        """The module for this device at `host`, with the cell's `ports` (port name -> number)."""
-        numbers = {port: ports[self.ports[port]] for port in self.wiring.ports}
-        return self.type(host, numbers, name=self.name, trace=trace)
+        """The device's driver for `host`, with the cell's `ports` (port name -> number). Not connected yet:
+        `setup()` does that. `host`, the device's `name` and the shell's `trace` are given to a driver that takes
+        them."""
+        takes = inspect.signature(self.driver).parameters
+        args = {arg: ports[cell_port] for arg, cell_port in self.ports.items()}
+        if "host" in takes:
+            args["host"] = host
+        if "name" in takes:
+            args["name"] = self.name
+        if "trace" in takes and trace is not None:
+            args["trace"] = trace
+        return self.driver(**args)
 
 
 @dataclass(frozen=True)
@@ -266,9 +272,19 @@ class Cell:
     admin: str | None = (
         None  # port name of the simulator's admin channel; None on real hardware
     )
+    admin_driver: type | None = None  # the admin channel's driver, given (host, port)
+    errors: tuple = ()  # (driver exception, controller error) pairs: what a driver's errors mean to the controller
+    operations: tuple = ()  # its operation functions (`cells/<cell>/operations.py`, each with @operation)
     demo_racks: dict = field(
         default_factory=dict
     )  # bay -> wells (None: full), the demo deck
+
+    def operation(self, name: str):
+        """The function that runs operation `name`."""
+        for fn in self.operations:
+            if fn.__operation__.name == name:
+                return fn
+        raise KeyError(f"the cell {self.name} has no operation {name!r}")
 
     def instance(self, name: str) -> Instance:
         for inst in self.devices:
@@ -285,15 +301,17 @@ def operation(
     results=(),
     example: dict | None = None,
 ):
-    """Method decorator for a controller operation `_op_<name>`: declares what it does and what it needs."""
+    """Decorator for an operation of a cell (`cells/<cell>/operations.py`): an async function that takes the cell's
+    `Workcell` and the request's arguments, declared with what it does and what it needs. Its name is the
+    operation's."""
 
     def mark(fn):
-        name = fn.__name__.removeprefix("_op_")
+        name = fn.__name__
         declared = [p.name for p in params]
-        taken = [n for n in inspect.signature(fn).parameters if n != "self"]
+        taken = list(inspect.signature(fn).parameters)[1:]  # after the workcell
         if declared != taken:
             raise ValueError(
-                f"operation {name}: params {declared} do not match the method's {taken}"
+                f"operation {name}: params {declared} do not match the function's {taken}"
             )
         fn.__operation__ = Operation(
             name, uses, description, tuple(params), tuple(results), dict(example or {})
@@ -304,15 +322,28 @@ def operation(
 
 
 # ------------------------------------------------------------------------------------------- reflection
-def operations(cls) -> dict:
-    """{name: Operation} for every `_op_` method of `cls`; an undeclared one is an error, not a silent gap."""
-    found = {}
-    for attr, fn in inspect.getmembers(cls, inspect.isfunction):
-        if not attr.startswith("_op_"):
+def operations_in(module) -> tuple:
+    """The operation functions a cell's `operations.py` defines, in order. Every public async function there is an
+    operation, so one without `@operation` is an error, not a silent gap."""
+    found = []
+    for name, fn in vars(module).items():
+        if name.startswith("_") or not inspect.iscoroutinefunction(fn):
             continue
-        op = getattr(fn, "__operation__", None)
-        if op is None:
-            raise TypeError(f"{cls.__name__}.{attr} has no @operation declaration")
+        if getattr(fn, "__module__", None) != module.__name__:
+            continue  # imported, not defined here
+        if getattr(fn, "__operation__", None) is None:
+            raise TypeError(f"{module.__name__}.{name} has no @operation declaration")
+        found.append(fn)
+    return tuple(found)
+
+
+def operations(cell: Cell) -> dict:
+    """{name: Operation} for the operations `cell` declares."""
+    found = {}
+    for fn in cell.operations:
+        op = fn.__operation__
+        if op.name in found:
+            raise ValueError(f"the cell {cell.name} declares {op.name!r} twice")
         found[op.name] = op
     return found
 
@@ -321,10 +352,31 @@ def devices(cell: Cell) -> dict:
     """{name: Device} for the devices `cell` declares, each checked against its type and the deck."""
     found = {}
     for inst in cell.devices:
-        role = inst.kind.role
-        if set(inst.ports) != set(inst.wiring.ports):
+        role = inst.device_type.role
+        missing = missing_commands(inst.driver, inst.kind)
+        if missing:
             raise ValueError(
-                f"device {inst.name}: {inst.type.__name__} has the ports {', '.join(inst.wiring.ports)}"
+                f"device {inst.name}: {inst.driver.__name__} does not implement {', '.join(missing)} "
+                f"of the {inst.device_type.kind} kind"
+            )
+        lifecycle = [
+            n for n in ("setup", "stop") if not callable(getattr(inst.driver, n, None))
+        ]
+        if lifecycle:
+            raise ValueError(
+                f"device {inst.name}: {inst.driver.__name__} has no {', '.join(lifecycle)}"
+            )
+        takes = inspect.signature(inst.driver).parameters
+        unknown = [arg for arg in inst.ports if arg not in takes]
+        if unknown:
+            raise ValueError(
+                f"device {inst.name}: {inst.driver.__name__} takes no {', '.join(unknown)} "
+                f"(it takes {', '.join(takes)})"
+            )
+        unknown_ports = [p for p in inst.ports.values() if p not in cell.ports]
+        if unknown_ports:
+            raise ValueError(
+                f"device {inst.name}: the cell has no port {', '.join(unknown_ports)}"
             )
         if (role == "instrument") != (inst.station is not None):
             raise ValueError(
@@ -334,7 +386,19 @@ def devices(cell: Cell) -> dict:
             raise ValueError(
                 f"device {inst.name} stands at {inst.station!r}, which the deck does not have"
             )
-        found[inst.name] = Device(inst.name, role, inst.description, inst.station)
+        found[inst.name] = Device(
+            inst.name,
+            role,
+            inst.description,
+            inst.station,
+            inst.device_type.kind,
+            inst.implementation,
+            dict(inst.ports),
+            {  # as JSON gives them back: ranges as lists
+                k: list(v) if isinstance(v, tuple) else v
+                for k, v in inst.settings.items()
+            },
+        )
     return found
 
 
@@ -457,11 +521,9 @@ def reflect(cell: Cell) -> Capabilities:
     """Read the declarations of the controller's operations and of `cell` (its deck and devices), check that they
     fit together, and return the model. Works on the declarations: no hardware is needed to ask what the cell can
     do."""
-    from .controller import Controller
-
     devs = devices(cell)
     ops = {}
-    for name, op in operations(Controller).items():
+    for name, op in operations(cell).items():
         if op.uses is not None and op.uses not in devs:
             raise ValueError(
                 f"operation {op.name} uses {op.uses!r}, which the cell {cell.name} does not declare"

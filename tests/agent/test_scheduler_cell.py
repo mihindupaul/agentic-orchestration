@@ -24,7 +24,7 @@ from controller import Controller  # noqa: E402
 from controller.api import serve  # noqa: E402
 from controller.cell import capabilities  # noqa: E402
 from controller.deck import Deck  # noqa: E402
-from controller.library.labware import SBS96  # noqa: E402
+from controller.labware import SBS96  # noqa: E402
 from simulator import Simulator, Timing  # noqa: E402
 
 DECLARED = capabilities()  # what the controller publishes
@@ -82,7 +82,7 @@ def test_the_layer_is_built_from_the_declaration_alone_and_the_same_every_time()
     one, two = DriverLayer(DECLARED), DriverLayer(copy.deepcopy(DECLARED))
     assert one.summary() == two.summary() == "arm + balance, scanner, heater"
     assert one.instruments == two.instruments
-    assert one.instruments["heater"].operations == ("heat", "heater_off", "temperature")
+    assert one.instruments["heater"].operations == ("heat", "temperature", "heater_off")
     assert one.instrument_for("scan") == "scanner"
     with pytest.raises(ValueError, match="no instrument of this cell offers 'shake'"):
         one.instrument_for("shake")

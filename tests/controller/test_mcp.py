@@ -39,7 +39,11 @@ def test_the_cell_describes_itself_over_mcp():
         async def check(mcp_url, rest):
             async with Client(mcp_url) as client:
                 tools = {t.name for t in (await client.list_tools()).tools}
-                assert tools == {"describe_cell", "rack_inventory"}
+                assert tools == {
+                    "describe_cell",
+                    "rack_inventory",
+                    "describe_configuration",
+                }
                 cell = json.loads(text(await client.call_tool("describe_cell", {})))
                 assert cell["rack_bays"]["bays"] == list(range(1, 9))  # from the deck
                 assert cell["rack_bays"]["racks"]["sbs96"]["rows"] == "ABCDEFGH"
@@ -57,6 +61,12 @@ def test_the_cell_describes_itself_over_mcp():
                 assert model == ctl.capabilities()
                 assert (await http.get(rest + "racks/1")).json() == rack
                 assert (await http.get(rest + "racks/9")).status_code == 404
+                config = (await http.get(rest + "configuration")).json()
+            async with Client(mcp_url) as client:
+                assert config == json.loads(
+                    text(await client.call_tool("describe_configuration", {}))
+                )
+            check_configuration(config, live=True)
 
         await serving(ctl, check)
         assert ctl.describe() == (await ctl_describe(ctl))
@@ -84,5 +94,42 @@ def test_the_demo_cell_serves_the_demo_deck_without_hardware():
                 text(await client.call_tool("rack_inventory", {"bay": 5}))
             )
             assert none["present"] is False
+            config = json.loads(
+                text(await client.call_tool("describe_configuration", {}))
+            )
+            check_configuration(config, live=False)
 
     asyncio.run(serving(DemoCell(), check))
+
+
+def check_configuration(config: dict, live: bool) -> None:
+    """The configuration a person verifies: every device with the code that drives it and how it is reached, every
+    operation in full, the deck."""
+    assert config["cell"]["name"] == "simulator01"
+    assert config["connection"]["connected"] is live
+    devices = {d["name"]: d for d in config["devices"]}
+    assert set(devices) == {"arm", "balance", "scanner", "heater"}
+    heater = devices["heater"]
+    assert heater["kind"] == "heater"
+    assert heater["implementation"] == "plr_simulator_drivers.heater.WorkcellHeater"
+    assert heater["settings"]["celsius"] == [25, 100]
+    assert heater["ports"]["port"]["cell_port"] == "heater"
+    assert heater["operations"] == ["heat", "temperature", "heater_off"]  # as declared
+    arm = devices["arm"]
+    assert set(arm["ports"]) == {"dashboard_port", "motion_port"}
+    if (
+        not live
+    ):  # the declared port numbers; live, the ones in use (free ports in tests)
+        assert arm["ports"]["dashboard_port"]["number"] == 29999
+    ops = {o["name"]: o for o in config["operations"]}
+    assert set(ops) == {
+        "home", "pick", "place", "scan", "weigh", "tare",
+        "heat", "temperature", "heater_off", "rack_map",
+    }  # fmt: skip
+    celsius = ops["heat"]["parameters"][0]
+    assert celsius["range"] == [25, 100] and celsius["unit"] == "C"
+    assert "celsius" in celsius["range_from"]
+    assert ops["rack_map"]["device"].startswith("none")
+    assert ops["weigh"]["results"] == [{"name": "grams", "type": "number", "unit": "g"}]
+    assert len(config["deck"]["bays"]) == 8 and config["deck"]["bays"][0]["wells"] == 96
+    assert set(config["deck"]["stations"]) == {"scanner", "heater", "balance"}

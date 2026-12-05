@@ -23,7 +23,7 @@ from agent import DemoInventory, PlanningError, WorkflowSpec, plan_workflow  # n
 from agent.planner import SETTINGS, SYSTEM_PROMPT  # noqa: E402
 from agent.tools import PlanBox, make_tools  # noqa: E402
 from agent.validator import validate  # noqa: E402
-from controller.library.labware import SBS96  # noqa: E402
+from controller.labware import SBS96  # noqa: E402
 
 GOOD_SPEC = {
     "version": 1,
@@ -192,6 +192,26 @@ def test_the_cell_tools_come_from_the_controller_over_mcp():
     assert "no bay 9" in bay9  # the controller's error reaches the model
 
 
+def test_describe_the_workcell_reads_the_whole_configuration_and_plans_nothing():
+    """'describe the workcell' is a person checking the configuration: the prompt sends the model to
+    describe_configuration, which comes over MCP with every device and operation in full."""
+    assert "describe_configuration" in SYSTEM_PROMPT
+    result, script = plan("describe the workcell", [[("describe_configuration", {})]])
+    (name, content, error), *_ = script.results
+    config = json.loads(content)
+    assert name == "describe_configuration" and not error
+    assert {d["name"]: d["kind"] for d in config["devices"]} == {
+        "arm": "scara_arm",
+        "balance": "balance",
+        "scanner": "code_reader",
+        "heater": "heater",
+    }
+    assert (
+        len(config["operations"]) == 10 and config["connection"]["connected"] is False
+    )
+    assert result.spec is None and not result.ready
+
+
 def test_submit_workflow_shows_the_model_the_spec_schema():
     submit = {t.name: t for t in make_tools(DemoInventory(), PlanBox())}[
         "submit_workflow"
@@ -251,6 +271,7 @@ def test_the_planner_sends_the_prompt_tools_and_settings_and_returns_the_spec():
     assert {t.name for t in script.info.function_tools} == {
         "describe_cell",
         "rack_inventory",
+        "describe_configuration",
         "submit_workflow",
         "mark_plan_ready",
     }

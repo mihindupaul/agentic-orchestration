@@ -10,7 +10,11 @@ routes for people and tests:
 
   MCP tools      describe_cell            the cell: bays, rack geometry, instruments, steps and their limits
                  rack_inventory(bay)      which wells of a bay hold vials now
-  REST           GET /describe, GET /capabilities (the same as data), GET /racks/{bay}, GET /health
+                 describe_configuration   everything declared, for a person verifying the cell: every device
+                                          with the driver that drives it, its ports and settings,
+                                          every operation with its parameters, limits, results and an example
+  REST           GET /describe, GET /capabilities (the same as data), GET /configuration, GET /racks/{bay},
+                 GET /health
 
 `make ctl` serves it on :8710 beside the JSON API (:8700), in the controller's own process, so the tools ask the
 controller directly and the hardware keeps a single owner. Orca's drivers stay on the JSON API.
@@ -52,12 +56,13 @@ async def inventory(source, bay: int) -> dict:
 
 
 def make_mcp(source) -> MCPServer:
-    """The MCP tools over `source`: anything with a `deck`, `describe()`, `capabilities()` and
+    """The MCP tools over `source`: anything with a `deck`, `describe()`, `capabilities()`, `configuration()` and
     `async rack_map(bay)`, i.e. the live `Controller` or a `DemoCell`."""
     server = MCPServer(
         "workcell",
         instructions="The workcell describes itself: call describe_cell before planning, and "
-        "rack_inventory for every bay a plan uses.",
+        "rack_inventory for every bay a plan uses. When a person asks what the workcell is or how it is "
+        "configured, call describe_configuration and report it in full.",
         log_level="WARNING",
     )
 
@@ -69,6 +74,18 @@ def make_mcp(source) -> MCPServer:
         Call this first, before planning.
         """
         return json.dumps(source.describe(), indent=1)
+
+    @server.tool()
+    def describe_configuration() -> str:
+        """Describe the workcell's whole configuration, for a person checking that it is set up correctly: the
+        cell and how the controller reaches it, the deck (bays, racks, stations, heights), every device (its kind,
+        the driver that drives it, its ports, station and settings) and every
+        operation (the device it uses, its parameters with types, ranges and units, its results and an example).
+
+        Call it when the person asks to describe the workcell, its devices, its configuration or what it can do.
+        Planning does not need it: describe_cell is enough there.
+        """
+        return json.dumps(source.configuration(), separators=(",", ":"))
 
     @server.tool()
     async def rack_inventory(bay: int) -> str:
@@ -113,6 +130,10 @@ def make_app(source) -> FastAPI:
     @app.get("/capabilities")
     def capabilities() -> dict:
         return source.capabilities()
+
+    @app.get("/configuration")
+    def configuration() -> dict:
+        return source.configuration()
 
     @app.get("/racks/{bay}")
     async def rack(bay: int) -> dict:

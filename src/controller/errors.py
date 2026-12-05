@@ -60,3 +60,20 @@ ERRORS_BY_NAME = {
         VialLost,
     )
 }
+
+
+# What any driver's own errors mean to the controller, whoever wrote the driver: Python's timeout and connection
+# errors (PyLabRobot's transports raise them) leave the outcome of a command unknown.
+DRIVER_ERRORS = ((TimeoutError, DeviceTimeout), (ConnectionError, DeviceTimeout))
+
+
+def translated(exc: BaseException, mapping) -> BaseException:
+    """`exc`, a driver's exception, as the controller's error that `mapping` ((driver exception, controller error)
+    pairs, first match wins) gives it, keeping the message and a device error's code; `exc` itself when nothing
+    matches."""
+    for theirs, ours in mapping:
+        if isinstance(exc, theirs):
+            if issubclass(ours, DeviceError):
+                return ours(str(exc), getattr(exc, "code", ""))
+            return ours(str(exc))
+    return exc
