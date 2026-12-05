@@ -30,7 +30,7 @@ class PlanWorker(QThread):
     tool_call = Signal(str)
     planned = Signal(object)
     failed = Signal(str)
-    # The AI asks the person about a bay: the window shows the rack dialog on its own thread and writes the answer
+    # The AI asks the person about a bay: the window shows the question as a card in the conversation, on its own thread, and writes the answer
     # into the dict ("answer"); connected blocking, so the planner waits here until the person has answered.
     ask_rack = Signal(object)
 

@@ -199,7 +199,7 @@ def plan_workflow(
     local Ollama answers. `mcp_url` is the controller's MCP endpoint, where the cell's own tools come from (default
     MCP_URL). `max_iterations` limits the round trips to the model. `on_tool_call(name, args)` is called
     for every tool call as it happens, e.g. to show it in the window. `ask_rack` asks the person about a bay's rack
-    and vials when the AI is unsure (`tools.RackAsker`; the window shows a dialog); None: the AI asks in its reply.
+    and vials when the AI is unsure (`tools.RackAsker`; the window shows a card in the conversation); None: the AI asks in its reply.
     `answers` is the `answers` of an earlier result: what the person said in the dialogs earlier in the conversation
     still holds, and the AI is reminded of it."""
     box = PlanBox()

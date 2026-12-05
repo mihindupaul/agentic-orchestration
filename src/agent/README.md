@@ -120,12 +120,12 @@ cut off (`length`), still calling tools at the request limit, or a tool's retrie
 and the request may leave unclear ("the vials in bay 4": which rack? how many?). The cell cannot see its racks, so the person's
 word is the deck: plain code insists on it, and `submit_workflow` refuses a spec until every bay it uses has been
 described, in the request or in a dialog. For the bays the request does not describe, the AI calls `ask_rack_setup` once, and
-the window shows one dialog under the AI's question, a tab per bay: a drop-down of the rack types the cell publishes
+the window shows one card in the conversation, under the AI's question, with a tab per bay: a drop-down of the rack types the cell publishes
 (largest first; none chosen unless the person named one), a grid of that rack's wells to click (a pressed well holds
-a vial), and Select all, Select none and Invert. A tab is ticked once its bay has a rack type, and OK waits for every
-bay, so the person answers them all at once. The
-planner's thread waits while the dialog is open (the dialog runs on the window's thread; a blocking Qt connection
-hands the answer back). Plain code then puts the answer into the spec (`racks`), so the AI cannot drop or change
+a vial), and Select all, Select none and Invert. A tab is ticked once its bay has a rack type, and Answer waits for every
+bay, so the person answers them all at once (Skip leaves the question to the AI's reply). The
+planner's thread waits while the card is open (it runs on the window's thread; a blocking Qt connection hands the
+answer back). Plain code then puts the answer into the spec (`racks`), so the AI cannot drop or change
 it, and the person's answer shows in the conversation and in the plan's Details. The plan is checked against what the person
 said; before a run the agent tells the controller which rack stands in each bay (`set_rack`), and a deck that
 differs fails the run where the arm finds out (an empty grip, a collision), for an operator to look at. The same grid answers a second, different question: `ask_vial_selection` lets the person pick which of a bay's

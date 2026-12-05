@@ -31,11 +31,12 @@ import logging
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -68,6 +69,10 @@ from .planner import (
 from .spec import WorkflowSpec
 from .validator import Report, validate
 
+# a question card in the conversation pane: framed, so it reads as one block under the messages
+CARD_STYLE = """
+#card { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
+"""
 COLUMNS = ["Vial", "Process", "Status", "Code", "Grams", "°C", "Rules"]
 APP_NAME = (
     "Agentic lab automation"  # the title bar: the project's name, as in the README
@@ -212,7 +217,14 @@ class Window(QMainWindow):
             store or QSettings("agentic-orchestration", "agent"), self
         )
         self.demo_deck = self.settings.demo_deck
-        describe_page = self._page(self.reply, self.message, buttons_row)
+        # where the AI's rack and vial questions open, as a card under the conversation (`ask_in_chat`)
+        self.card_slot = QWidget()
+        card_layout = QVBoxLayout(self.card_slot)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        self.card: QDialog | None = None  # the open question card, if any
+        describe_page = self._page(
+            self.reply, self.card_slot, self.message, buttons_row
+        )
         describe_page.layout().setStretch(0, 1)  # extra height goes to the conversation
 
         # step 2: run
@@ -313,6 +325,41 @@ class Window(QMainWindow):
         centre()
         QTimer.singleShot(0, centre)  # runs inside exec(), once the dialog is on screen
         return dialog.exec()
+
+    def ask_in_chat(self, dialog: QDialog) -> int:
+        """Show one of the AI's rack or vial questions as a card in the conversation pane, under the last message,
+        and wait until the person answers or skips it (the rest of the window stays live meanwhile). Returns the
+        dialog's result: Accepted for Answer, Rejected for Skip (or a window closing)."""
+        dialog.setWindowFlags(
+            Qt.Widget
+        )  # a widget in the page, not a window of its own
+        dialog.setObjectName("card")
+        dialog.setAttribute(Qt.WA_StyledBackground)
+        dialog.setStyleSheet(CARD_STYLE)
+        buttons = dialog.findChild(QDialogButtonBox)
+        if buttons is not None:
+            buttons.button(QDialogButtonBox.Ok).setText("Answer")
+            buttons.button(QDialogButtonBox.Cancel).setText("Skip")
+        self.card_slot.layout().addWidget(dialog)
+        dialog.adjustSize()
+        # the card takes the height its grid needs; the conversation above gives way while it is open
+        dialog.setMinimumHeight(dialog.sizeHint().height())
+        dialog.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.card = dialog
+        waiting = QEventLoop()
+        dialog.finished.connect(waiting.quit)
+        dialog.show()
+        self.reply.verticalScrollBar().setValue(
+            self.reply.verticalScrollBar().maximum()
+        )
+        if self.closing:
+            dialog.reject()
+        else:
+            waiting.exec()
+        self.card = None
+        dialog.hide()
+        dialog.setParent(None)  # off the page now; the caller still reads its answer
+        return dialog.result()
 
     def _page(self, *parts) -> QWidget:
         page, layout = QWidget(), QVBoxLayout()
@@ -475,6 +522,8 @@ class Window(QMainWindow):
         A run is asked to stop (Orca aborts it); the planner, the driver-layer build and planners of left
         conversations are only ever waiting on the network, so they are given a moment, then ended."""
         self.closing = True  # a rack question arriving now gets no dialog
+        if self.card is not None:  # an open question card counts as skipped
+            self.card.reject()
         if self.runner is not None and self.runner.isRunning():
             self.runner.stop()
         workers = [self.runner, self.planner, self.layer_worker, *self.abandoned]
@@ -599,14 +648,14 @@ class Window(QMainWindow):
 
     def answer_rack(self, box: dict) -> None:
         """The AI asks about the deck: what stands in some bays (all in one dialog, a tab per bay) or which of a
-        bay's vials to work on. Show the dialog and put the person's answer into `box` (nothing when they cancel).
+        bay's vials to work on. Show it as a card in the conversation and put the person's answer into `box` (nothing when they cancel).
         Runs on the window's thread; the planner waits."""
         if self._from_abandoned() or self.closing:
             return
         choosing = box.get("purpose") == "select"
         dialog = RackSetupDialog(box, self) if choosing else RackDeckDialog(box, self)
         bays = [box["bay"]] if choosing else [b["bay"] for b in box["bays"]]
-        if self.show_centered(dialog) != QDialog.Accepted:
+        if self.ask_in_chat(dialog) != QDialog.Accepted:
             self.activity.append(
                 (
                     "you",
