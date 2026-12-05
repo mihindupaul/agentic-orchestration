@@ -1,10 +1,13 @@
 # Agentic lab automation
 
-From words to work: an AI agent plans a workflow from a request in plain language, and plain code checks it and
-runs it on machines. Built step by step as a learning project in agentic orchestration. The worked example is
-lab automation: an imaginary sample-handling workcell (SCARA arm, balance, barcode scanner, heated well and eight
-bays for SBS-footprint racks in six formats, from 96 vials to 6 tubes), designed from scratch, with a simulator, a controller, an Orca driver plug-in and the AI planning
-agent.
+An AI agent that plans lab-automation workflows with custom tools, asks the human to clarify before it plans, and
+runs the approved plan on a simulated workcell.
+
+You describe a job in plain words, such as "swap 5 vials of bay 3 with bay 2". The agent asks about whatever the
+request leaves open, in dialogs made for the job, and writes the plan as data. Plain code then checks the plan,
+and once you approve it, the cell runs it with no further model calls. The workcell is imaginary, designed from
+scratch for education: a SCARA arm, a balance, a barcode scanner, a heated well and eight bays for SBS-footprint
+racks in six formats. It comes with a simulator (ROS 2 and RViz), a controller and an Orca driver plug-in.
 
 ```
 "scan and weigh row C, skip the heat under 2 g"
@@ -46,7 +49,32 @@ More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) e
 [`docs/orca-integration.md`](docs/orca-integration.md) how the cell appears in Orca, and lessons learned;
 [`ros2/vm/README.md`](ros2/vm/README.md) a full VM instead of Docker.
 
-## One flow vs three flows
+## How it works
+1. **Request.** You type what should happen, in plain words, in the agent's window.
+2. **Clarify.** The agent (Claude by default, through [Pydantic AI](https://github.com/pydantic/pydantic-ai))
+   learns the cell from the controller (`describe_cell`, over MCP). It asks about anything the request leaves open
+   with tools of its own, instead of guessing:
+   - `ask_rack_setup`: one dialog for every bay it needs, with a tab per bay. Each tab has a rack-type picker and
+     a clickable well grid for the wells that hold vials. The cell cannot see its vials, so your answer is what
+     the plan relies on.
+   - `ask_vial_selection`: a clickable well grid for picking which vials to work on (source), where they go
+     (destination, picked in order) or where they wait during a swap (transit wells).
+3. **Plan.** The agent hands in a workflow spec with `submit_workflow`. A spec is data, never code: steps from a
+   fixed menu (scan, weigh, heat), per-vial rules and routes ("skip the heat for vials under 2 g"), and
+   destination wells. Plain code checks it against the cell's model, read live from the controller (bays, rack
+   types, stations, limits), and against what you said stands on the deck. A spec that fails the checks goes back
+   to the agent with the reasons. `mark_plan_ready` tells the window that nothing is left for you to decide.
+4. **Approve.** The window shows the plan, its job size and the deck check. Nothing moves until you approve it.
+5. **Run.** A compiler turns the plan into an Orca workflow with one thread per vial. Orca schedules the threads
+   over the shared arm and instruments, and the controller drives the simulated devices. The model is not called
+   during the run: the compiled plan evaluates the rules against live readings (codes, weights, temperatures). If
+   the deck differs from what you said, the run fails where the arm finds out (an empty grip, a collision).
+
+## Demo
+<!-- TODO: add the stills and the walkthrough video here. Images go in docs/media/; the video is uploaded through
+     the GitHub editor (no .mp4 in the repository). -->
+
+### One flow vs three flows
 One prompt to the AI agent, three workflows planned from it, running at the same time on one shared arm. Side by
 side on the simulated workcell: a single flow on its own, and the same flow with two more that the AI agent runs
 alongside it, with 2.1 times the throughput.
@@ -152,8 +180,8 @@ Independent, educational project. The workcell is an imaginary design made up fo
 represent any real instrument, and its layout, geometry, protocols, timings and behaviour are all invented (see
 `docs/assumptions.md`). Not affiliated with or endorsed by any instrument maker, and it contains no proprietary
 software, protocols, designs or media.
-It is a demonstration, not a real or professional-grade system: it has no safety features and must not be
-connected to real hardware or used for any safety-critical purpose.
+Simulation only. The workcell is imaginary and has no safety features. Do not connect it to real hardware, and do not
+use it for any safety-critical purpose.
 Licensed under the MIT License, see [LICENSE](LICENSE).
 
 DOBOT and other product names are used only to describe compatibility. This is an independent educational project,
