@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import math
 
+from functools import lru_cache
+
+from barcode import Code128
+
 from simulator.config import Layout
 
 MM = 0.001
@@ -20,11 +24,7 @@ MM = 0.001
 ARM_HEIGHT = 320.0  # top of the column, where link 1 turns
 LINK2_DROP = 55.0  # link 2 runs under link 1
 QUILL_LEN = 300.0
-VIAL_D, VIAL_H, CAP_H = 8.0, 45.0, 6.0
-VIAL_GRIP_DEPTH = (
-    20.0  # vial bottom is this far below the tip when gripped at grip height
-)
-RACK_H = 24.0
+VIAL_D, VIAL_H, CAP_H = 8.0, 45.0, 6.0  # the default vial (a 96-position rack's)
 DECK_SKIRT = 140.0  # cabinet below the deck top
 DISPLAY_DX = -135.0  # balance display box, beside the balance well (operator's right)
 FINGER_OPEN, FINGER_HOLD, FINGER_EMPTY = (
@@ -45,6 +45,7 @@ SLOT = (0.58, 0.60, 0.64, 1.0)
 RACK = (0.93, 0.93, 0.95, 0.55)
 VIAL = (0.92, 0.95, 0.97, 0.9)
 VIAL_HEATED = (0.98, 0.85, 0.72, 0.95)  # tint for a vial that has been in the heater
+LABEL_WHITE = (0.98, 0.98, 0.96, 1.0)  # a vial's label
 CAP = (0.15, 0.40, 0.85, 1.0)
 CAP_COLORS = {
     "blue": CAP,
@@ -192,8 +193,23 @@ def snapshot(sim) -> dict:
                 "phi": r.phi_deg,
                 "present": r.present,
                 "barcode": r.barcode,
+                "format": r.format.name,
+                "size": r.format.size,
+                "cols": r.format.cols,
+                "rows": r.format.rows,
+                "height": r.format.rack_height,
+                # every vial with where its centre is from the rack's centre (along, across) and its size
                 "vials": [
-                    (row, col, v.peak_c is not None, v.cap)
+                    (
+                        row,
+                        col,
+                        v.peak_c is not None,
+                        v.cap,
+                        *r.format.centre_xy(row, col),
+                        v.kind.diameter,
+                        v.kind.length,
+                        v.barcode,
+                    )
                     for (row, col), v in r.wells.items()
                 ],
             }
@@ -212,14 +228,21 @@ def snapshot(sim) -> dict:
             "heated": w.held.peak_c is not None,
             "barcode": w.held.barcode,
             "cap": w.held.cap,
+            "code": w.held.barcode,
+            "hang": w.held_hang(),  # how far it reaches below the tool tip
+            "d": w.held.kind.diameter,
+            "length": w.held.kind.length,
         },
         # A vial standing in a station is drawn where the gripper let it go (its release height).
         "pan": None
         if pan is None
         else {
             "heated": pan.peak_c is not None,
-            "z": w.set_down_z["balance"],
+            "bottom": w.set_down_bottom["balance"],
             "cap": pan.cap,
+            "code": pan.barcode,
+            "d": pan.kind.diameter,
+            "length": pan.kind.length,
         },
         "in_scanner": _set_down(w, "scanner"),
         "in_heater": _set_down(w, "heater"),
@@ -230,9 +253,9 @@ def snapshot(sim) -> dict:
     }
 
 
-def rack_type(lay: Layout) -> str:
-    """What is printed on a rack: its format, from the layout, e.g. 'SBS 96 (8x12)'."""
-    return f"SBS {lay.n_rows * lay.n_cols} ({lay.n_rows}x{lay.n_cols})"
+def rack_type(rack: dict) -> str:
+    """What is printed on a rack: its format, e.g. 'SBS 96 (8x12)'."""
+    return f"SBS {rack['size']} ({rack['rows']}x{rack['cols']})"
 
 
 def _set_down(w, station: str) -> dict | None:
@@ -242,8 +265,11 @@ def _set_down(w, station: str) -> dict | None:
         if vial is None
         else {
             "heated": vial.peak_c is not None,
-            "z": w.set_down_z[station],
+            "bottom": w.set_down_bottom[station],
             "cap": vial.cap,
+            "code": vial.barcode,
+            "d": vial.kind.diameter,
+            "length": vial.kind.length,
         }
     )
 
@@ -398,16 +424,28 @@ def static_markers(layout: Layout | None = None) -> list:
     return out
 
 
-def _vial(ns_prefix, mid, x, y, z_bottom, heated, frame="world", cap="blue"):
-    """Body and cap (in the vial's cap colour); a vial that has been heated gets a warm tint."""
-    body = VIAL_H - CAP_H
+def _vial(
+    ns_prefix,
+    mid,
+    x,
+    y,
+    z_bottom,
+    heated,
+    frame="world",
+    cap="blue",
+    d=VIAL_D,
+    length=VIAL_H,
+):
+    """Body and cap (in the vial's cap colour) of a vial `d` wide and `length` tall; a vial that has been heated
+    gets a warm tint."""
+    body = length - CAP_H
     out = [
         _m(
             f"{ns_prefix}body",
             mid,
             "cylinder",
             (x, y, z_bottom + body / 2),
-            (VIAL_D, VIAL_D, body),
+            (d, d, body),
             VIAL_HEATED if heated else VIAL,
             frame=frame,
         ),
@@ -416,12 +454,139 @@ def _vial(ns_prefix, mid, x, y, z_bottom, heated, frame="world", cap="blue"):
             mid,
             "cylinder",
             (x, y, z_bottom + body + CAP_H / 2),
-            (VIAL_D + 0.6, VIAL_D + 0.6, CAP_H),
+            (d + 0.6, d + 0.6, CAP_H),
             CAP_COLORS.get(cap, CAP),
             frame=frame,
         ),
     ]
     return out
+
+
+# how far a label wraps around a vial, centred on its front (+Y): a strip, with the vial showing on either side
+LABEL_ARC = math.radians(42)
+
+
+@lru_cache(maxsize=1024)
+def _bars(code: str) -> tuple:
+    """`code` as Code 128: how many modules long it is, and its bars as (first module, modules wide)."""
+    (modules,) = Code128(code).build()
+    bars, start = [], None
+    for i, bit in enumerate(modules + "0"):
+        if bit == "1" and start is None:
+            start = i
+        elif bit != "1" and start is not None:
+            bars.append((start, i - start))
+            start = None
+    return len(modules), tuple(bars)
+
+
+# A 3 x 5 pixel font for the digits printed on a label: rows from the top, "#" a lit pixel.
+DIGITS = {
+    "0": ("###", "#.#", "#.#", "#.#", "###"),
+    "1": (".#.", "##.", ".#.", ".#.", "###"),
+    "2": ("###", "..#", "###", "#..", "###"),
+    "3": ("###", "..#", "###", "..#", "###"),
+    "4": ("#.#", "#.#", "###", "..#", "..#"),
+    "5": ("###", "#..", "###", "..#", "###"),
+    "6": ("###", "#..", "###", "#.#", "###"),
+    "7": ("###", "..#", "..#", "..#", "..#"),
+    "8": ("###", "#.#", "###", "#.#", "###"),
+    "9": ("###", "#.#", "###", "..#", "###"),
+}
+
+
+def _quad(x, y, r, a0, a1, z0, z1) -> list:
+    """Two triangles for a patch of a cylinder (radius `r`, axis at x, y) from angle a0 to a1 (0: its front, +Y;
+    positive toward +X) and height z0 to z1, counter-clockwise seen from outside, so it faces outward and RViz
+    lights it from the front."""
+    p0 = (x + r * math.sin(a0), y + r * math.cos(a0))
+    p1 = (x + r * math.sin(a1), y + r * math.cos(a1))
+    return [(*p0, z0), (*p1, z1), (*p1, z0), (*p0, z0), (*p0, z1), (*p1, z1)]
+
+
+def _band(x, y, r, z0, z1, a0, a1, segments: int) -> list:
+    """Triangles for a strip of a cylinder between heights z0 and z1, from angle a0 to a1, in `segments` flat
+    pieces."""
+    step = (a1 - a0) / segments
+    return [
+        p
+        for k in range(segments)
+        for p in _quad(x, y, r, a0 + k * step, a0 + (k + 1) * step, z0, z1)
+    ]
+
+
+def _digits(code: str, x, y, r, a_right, z_top, pixel) -> list:
+    """`code` as pixels of the DIGITS font on a cylinder, reading top to bottom along the vial with the tops of the
+    digits toward the viewer's right (as on a ladder label): a digit's columns follow each other down the vial, its
+    rows run from the viewer's right (`a_right`) toward the left. `pixel` is a pixel's side, mm."""
+    da = pixel / r
+    out = []
+    for k, ch in enumerate(code):
+        for row, line in enumerate(DIGITS.get(ch, ())):
+            for col, lit in enumerate(line):
+                if lit == "#":
+                    z1 = z_top - (k * 4 + col) * pixel  # 3 pixels and a gap per digit
+                    a0 = a_right + row * da
+                    out += _quad(x, y, r, a0, a0 + da, z1 - pixel, z1)
+    return out
+
+
+def _code(ns_prefix, mid, x, y, z_bottom, length, code, d, frame="world"):
+    """A vial's code on a label wrapped around the front of its body, as on a real ladder label: the bars (Code
+    128) follow each other along the vial, and the digits, built from pixels, read down the vial beside them.
+    Everything is part of the cylinder's surface (LABEL_ARC around the front)."""
+    if not code:
+        return []
+    size, bars = _bars(code)
+    body = length - CAP_H
+    tall = body * 0.51  # the label
+    # centred on the body
+    top = z_bottom + body / 2 + tall / 2
+    r_label, r_ink = (
+        d / 2 + 0.2,
+        d / 2 + 0.7,
+    )  # the ink half a millimetre above the label (RViz's depth buffer)
+    right, left = (
+        -LABEL_ARC / 2,
+        LABEL_ARC / 2,
+    )  # the viewer's right and left edges of the label
+    # the digits: a column on the label's right, 5 pixels wide, each digit 4 pixels long down the vial
+    pixel = min(tall * 0.95 / (len(code) * 4), r_ink * LABEL_ARC * 0.28 / 5)
+    edge = right + 0.06 * LABEL_ARC  # a margin from the label's edge
+    ink = _digits(
+        code, x, y, r_ink, edge, top - (tall - (len(code) * 4 - 1) * pixel) / 2, pixel
+    )
+    # the bars: the rest of the label, a gap away from the digits
+    bars_from = edge + 5 * pixel / r_ink + 0.06 * LABEL_ARC
+    cell = tall / size  # one module, along the vial
+    for start, width in bars:
+        z1 = top - start * cell
+        ink += _band(
+            x, y, r_ink, z1 - width * cell, z1, bars_from, left - 0.04 * LABEL_ARC, 3
+        )
+    label = _band(x, y, r_label, top - tall, top, right, left, 6)
+    return [
+        _m(
+            f"{ns_prefix}label",
+            mid,
+            "triangles",
+            (0, 0, 0),
+            (1000, 1000, 1000),
+            LABEL_WHITE,
+            frame=frame,
+            points=label,
+        ),
+        _m(
+            f"{ns_prefix}bars",
+            mid,
+            "triangles",
+            (0, 0, 0),
+            (1000, 1000, 1000),
+            BLACK,
+            frame=frame,
+            points=ink,
+        ),
+    ]
 
 
 def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
@@ -437,30 +602,22 @@ def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
                 "racks",
                 slot,
                 "cube",
-                (r["cx"], r["cy"], RACK_H / 2),
-                (lay.rack_len, lay.rack_wid, RACK_H),
+                (r["cx"], r["cy"], r["height"] / 2),
+                (lay.rack_len, lay.rack_wid, r["height"]),
                 RACK,
                 yaw=yaw,
             )
         )
         p = math.radians(r["phi"])
         e_l, e_s = (math.sin(p), math.cos(p)), (math.cos(p), -math.sin(p))
-        for row, col, heated, cap in r["vials"]:
-            along = (col - (lay.n_cols - 1) / 2) * lay.well_pitch
-            across = (row - (lay.n_rows - 1) / 2) * lay.well_pitch
+        for row, col, heated, cap, along, across, d, length, code in r["vials"]:
             x = r["cx"] + along * e_l[0] + across * e_s[0]
             y = r["cy"] + along * e_l[1] + across * e_s[1]
-            out += _vial(
-                "vial_",
-                slot * 1000 + row * lay.n_cols + col,
-                x,
-                y,
-                0.0,
-                heated,
-                cap=cap,
-            )
+            mid = slot * 1000 + row * r["cols"] + col
+            out += _vial("vial_", mid, x, y, 0.0, heated, cap=cap, d=d, length=length)
+            out += _code("vial_", mid, x, y, 0.0, length, code, d)
         # The rack type on the rack's front face, like a printed label (its barcode stays machine-readable
-        # only: the barcode scanner builds vial codes from it).
+        # only).
         lx, ly = (
             r["cx"] + e_s[0] * (lay.rack_wid / 2 + 2),
             r["cy"] + e_s[1] * (lay.rack_wid / 2 + 2),
@@ -470,10 +627,10 @@ def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
                 "rack_labels",
                 slot,
                 "text",
-                (lx, ly, RACK_H / 2),
+                (lx, ly, r["height"] / 2),
                 (0, 0, 14),
                 BLACK,
-                text=rack_type(lay),
+                text=rack_type(r),
             )
         )
 
@@ -483,10 +640,24 @@ def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
             0,
             0,
             0,
-            -VIAL_GRIP_DEPTH,
+            -snap["held"].get("hang", VIAL_H - 25.0),
             snap["held"]["heated"],
             frame="tool",
             cap=snap["held"].get("cap", "blue"),
+            d=snap["held"].get("d", VIAL_D),
+            length=snap["held"].get("length", VIAL_H),
+        )
+        held = snap["held"]
+        out += _code(
+            "held_",
+            0,
+            0,
+            0,
+            -held.get("hang", VIAL_H - 25.0),  # its bottom, below the tool tip
+            held.get("length", VIAL_H),
+            held.get("code"),
+            held.get("d", VIAL_D),
+            frame="tool",
         )
     # Vials standing in a station: drawn at the height the gripper released them, so nothing jumps when the
     # gripper lets go or takes the vial again.
@@ -503,9 +674,21 @@ def dynamic_markers(snap: dict, layout: Layout | None = None) -> list:
                 0,
                 sx,
                 sy,
-                vial.get("z", 0.0) - VIAL_GRIP_DEPTH,
+                vial.get("bottom", 0.0),
                 vial["heated"],
                 cap=vial.get("cap", "blue"),
+                d=vial.get("d", VIAL_D),
+                length=vial.get("length", VIAL_H),
+            )
+            out += _code(
+                ns,
+                0,
+                sx,
+                sy,
+                vial.get("bottom", 0.0),
+                vial.get("length", VIAL_H),
+                vial.get("code"),
+                vial.get("d", VIAL_D),
             )
 
     bx, by = lay.station_xy("balance")

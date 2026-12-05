@@ -35,6 +35,7 @@ MARKER_TYPES = {
     "cylinder": Marker.CYLINDER,
     "text": Marker.TEXT_VIEW_FACING,
     "triangles": Marker.TRIANGLE_LIST,
+    "cubes": Marker.CUBE_LIST,
 }
 FULL_REFRESH_S = 5.0  # resend every marker now and then so a late RViz catches up
 

@@ -177,32 +177,50 @@ class Arm:
                 self._done()
 
     def _collision_reason(self, target) -> str:
-        lay = self.layout
+        """Why a straight move to `target` would hit something ("" when it is clear). The lowest point of the arm
+        is the gripper tip, or the bottom of the vial it holds."""
+        lay, world = self.layout, self.world
         sx, sy, sz, _ = self.pose
         tx, ty, tz, _ = target
-        if math.hypot(tx - sx, ty - sy) > 2.0 and min(sz, tz) < lay.clearance_z:
-            return "low_lateral_move"
-        if tz <= lay.tube_top_z:
-            hit = self.world.locate(tx, ty)
-            if hit and hit[0] == "rack":
+        held = world.held
+        hang = world.held_hang()
+        if math.hypot(tx - sx, ty - sy) > 2.0:
+            clear = max(lay.clearance_z, world.tallest_top() + lay.clearance_margin)
+            if min(sz, tz) - hang < clear:
+                return "low_lateral_move"
+        low = tz - hang  # where the lowest point ends up
+        station = world.station_at(tx, ty)
+        if station is not None:
+            occupant = world.pan if station == "balance" else world.in_well.get(station)
+            if (
+                held is not None
+                and occupant is not None
+                and low <= occupant.kind.length
+            ):
+                return "occupied_pan" if station == "balance" else f"occupied_{station}"
+            if (
+                held is not None
+                and held.kind.diameter > lay.station_max_vial_d.get(station, 0.0)
+                and low < lay.station_rim_z
+            ):
+                return f"vial_too_wide_for_{station}"
+            if held is not None and low < lay.station_floor_z - 1.0:
+                return "vial_strike"
+            return ""
+        hit = world.locate(tx, ty)
+        if hit and hit[0] == "rack":
+            rack = hit[1]
+            if low <= max(rack.format.rack_height, rack.format.vial_top):
                 return "rack_strike"
-            if hit and hit[0] == "well" and self.world.held is not None:
-                _, rack, r, c = hit
-                if (r, c) in rack.wells:
-                    return "occupied_well"
-            if (
-                self.world.station_at(tx, ty) == "balance"
-                and self.world.pan is not None
-                and self.world.held is not None
-            ):
-                return "occupied_pan"
-            station = self.world.station_at(tx, ty)
-            if (
-                station in self.world.in_well
-                and self.world.in_well[station] is not None
-                and self.world.held is not None
-            ):
-                return f"occupied_{station}"
+        if hit and hit[0] == "well" and held is not None:
+            _, rack, r, c = hit
+            fmt = rack.format
+            if (r, c) in rack.wells and low <= fmt.vial_top:
+                return "occupied_well"
+            if held.kind.diameter > fmt.max_vial_diameter and low < fmt.rack_height:
+                return "vial_too_wide_for_rack"
+            if low < fmt.seat_z - 1.0:
+                return "vial_strike"
         return ""
 
     async def _do_move(self, target) -> None:

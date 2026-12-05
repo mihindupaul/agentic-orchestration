@@ -8,6 +8,7 @@ import json
 import math
 import re
 
+from simulator.world import vial_code  # noqa: E402
 from simulator import Simulator, Timing
 from simulator.kinematics import fk, ik
 from simulator.config import Layout
@@ -191,7 +192,9 @@ def test_scanner_noread_fault_is_one_shot():
         await orch.sync()
         await orch.adm(cmd="inject", fault="scanner_noread")
         assert await orch.scanner.ask("TRIG") == "NOREAD"
-        assert await orch.scanner.ask("TRIG") == "OK,R1-A1"
+        assert await orch.scanner.ask("TRIG") == "OK," + vial_code(
+            sim.world.seed, "R1", "A1"
+        )
 
     run(job)
 
@@ -451,6 +454,7 @@ def test_reset_brings_back_the_demo_deck_without_dropping_connections():
             "ok": True,
             "present": True,
             "barcode": "RACK008",
+            "rack_type": "sbs96",
             "occupied": [],
         }
         assert not (await orch.adm(cmd="rack_map", slot=5))["present"]

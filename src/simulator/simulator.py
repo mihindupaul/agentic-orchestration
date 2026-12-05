@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 
 from .arm import Arm
 from .clock import Clock
@@ -8,6 +9,7 @@ from .config import HeaterSpec, Layout, Timing
 from .devices import Balance, Heater, Scanner
 from .faults import KNOWN_FAULTS, Faults
 from .kinematics import ik
+from .racks import DEFAULT_FORMAT, RACK_FORMATS
 from .servers import (
     ArmProtocol,
     serve_admin,
@@ -97,10 +99,15 @@ class Simulator:
         return self.ports
 
     async def stop(self) -> None:
+        """Stop listening and stop the arm. Clients still connected are not waited for long: a client that never
+        disconnects (a test that failed half way) must not keep the simulator from stopping."""
         for s in self._servers:
             s.close()
         for s in self._servers:
-            await s.wait_closed()
+            try:
+                await asyncio.wait_for(s.wait_closed(), 1.0)
+            except asyncio.TimeoutError:
+                pass
         await self.arm.stop()
 
     # ------------------------------------------------------------- inspection
@@ -158,14 +165,24 @@ class Simulator:
         if cmd == "state":
             return {"ok": True, "state": self.state()}
         if cmd == "load_rack":
-            self.world.load_rack(
-                int(req["slot"]),
-                str(req["barcode"]),
-                fill=req.get("fill", 1.0),
-                content_g=req.get("content_g"),
-                cap=str(req.get("cap", "blue")),
-            )
+            try:
+                self.world.load_rack(
+                    int(req["slot"]),
+                    str(req["barcode"]),
+                    fill=req.get("fill", 1.0),
+                    content_g=req.get("content_g"),
+                    cap=str(req.get("cap", "blue")),
+                    rack_type=str(req.get("rack_type", DEFAULT_FORMAT)),
+                    count=req.get("count"),
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             return {"ok": True}
+        if cmd == "rack_types":
+            return {
+                "ok": True,
+                "rack_types": {n: asdict(f) for n, f in RACK_FORMATS.items()},
+            }
         if cmd == "remove_rack":
             self.world.remove_rack(int(req["slot"]))
             return {"ok": True}
@@ -188,6 +205,7 @@ class Simulator:
                 "ok": True,
                 "present": rack.present,
                 "barcode": rack.barcode,
+                "rack_type": rack.format.name if rack.present else None,
                 "occupied": sorted(well_name(r, c) for (r, c) in rack.wells),
             }
         if cmd == "vial":

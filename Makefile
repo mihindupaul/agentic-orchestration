@@ -12,9 +12,9 @@ MCP_PORT ?= 8710
 RUN_PY ?= $(firstword $(wildcard .venv-orca/bin/python .venv/bin/python) python3)
 
 .PHONY: install test orca-install orca-test sim-up sim-view sim-down sim-logs sim-record sim ctl cli agent-ui \
-        sim-reset
+        sim-reset sim-rack
 install:
-	$(PY) -m pip install -e ".[dev,controller]"
+	$(PY) -m pip install -e ".[dev,simulator,controller]"
 test:
 	$(RUN_PY) -m pytest -q
 sim-up:         # simulator + RViz in a container (needs Docker: OrbStack or Docker Desktop)
@@ -35,14 +35,24 @@ sim-reset:      # fresh demo deck in a running simulator (container or VM: SIM_H
 	@if nc -z 127.0.0.1 $(CTL_PORT) 2>/dev/null; then \
 	  $(RUN_PY) -m controller --api-port $(CTL_PORT) do clear_fault >/dev/null && echo "controller on :$(CTL_PORT) ready"; \
 	fi
+sim-rack:       # put a rack in a bay of a running simulator: make sim-rack BAY=4 RACK=sbs24 COUNT=10 (no COUNT: full; RACK=none: take it out)
+	@test -n "$(BAY)" || { echo "usage: make sim-rack BAY=<1-8> [RACK=sbs96|sbs54|sbs48|sbs24|sbs12|sbs6|none] [COUNT=<vials>]"; exit 2; }
+	@if [ "$(RACK)" = "none" ]; then \
+	  req='{"cmd": "remove_rack", "slot": $(BAY)}'; \
+	else \
+	  req=$$(printf '{"cmd": "load_rack", "slot": %d, "barcode": "RACK%03d", "rack_type": "%s"%s}' \
+	    $(BAY) $(BAY) "$(or $(RACK),sbs96)" "$(if $(COUNT),$(comma) \"count\": $(COUNT))"); \
+	fi; \
+	printf '%s\n' "$$req" | nc -w 3 $(SIM_HOST) 9000
 sim:            # no container, no view: the simulator alone on this machine, 20x faster than real time
 	$(RUN_PY) -m simulator --time-scale 20 --demo-racks
+comma := ,
 UV ?= uv
 ORCA_PY = .venv-orca/bin/python
 orca-install:   # separate env for Orca (it installs its own PyLabRobot fork)
 	$(UV) venv --python 3.12 .venv-orca
 	$(UV) pip install --python $(ORCA_PY) "cheshire-orca @ git+https://github.com/Cheshire-Labs/orca.git@v2.3.0"
-	$(UV) pip install --python $(ORCA_PY) -e ".[dev,controller,agent,ui]"
+	$(UV) pip install --python $(ORCA_PY) -e ".[dev,simulator,controller,agent,ui]"
 orca-test:      # the whole suite, including the tests that run inside Orca
 	$(ORCA_PY) -m pytest -q
 ctl:            # controller service: JSON API on :$(CTL_PORT) (e.g. python -m controller do pick 3 A1), MCP on :$(MCP_PORT)

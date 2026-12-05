@@ -7,19 +7,30 @@ import random
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .config import Layout
+from stdnum import luhn
 
-ROW_LETTERS = "ABCDEFGH"
+from .config import Layout
+from .racks import DEFAULT_FORMAT, LETTERS, RackFormat, VialType, rack_format
 
 
 def well_name(row: int, col: int) -> str:
-    return f"{ROW_LETTERS[row]}{col + 1}"
+    return f"{LETTERS[row]}{col + 1}"
+
+
+def vial_code(seed: int, rack: str, well: str) -> str:
+    """The code printed on a vial: 10 random digits and a Luhn check digit (e.g. 29422283647), as sample tubes
+    carry. Random, but decided by the simulator's seed and where the vial was loaded (rack barcode and well), so
+    the same deck always gets the same codes, whatever order its racks are loaded in."""
+    body = f"{random.Random(f'{seed}:{rack}:{well}').randrange(10**10):010d}"
+    return body + luhn.calc_check_digit(body)
 
 
 @dataclass
 class Vial:
-    vid: str
-    barcode: str
+    vid: (
+        str  # its identity: the rack barcode and well it was loaded in, e.g. RACK003-A1
+    )
+    barcode: str  # the code printed on it (vial_code), what the code reader reads
     empty_g: float
     content_g: float = 0.0
     peak_c: Optional[float] = (
@@ -29,6 +40,11 @@ class Vial:
     cap: str = (
         "blue"  # cap colour, for the 3D view only (see CAP_COLORS in the ROS scene)
     )
+    kind: VialType = field(default=None, compare=False)  # its size (diameter, length)
+
+    def __post_init__(self):
+        if self.kind is None:
+            self.kind = rack_format(DEFAULT_FORMAT).vial
 
     @property
     def gross_g(self) -> float:
@@ -44,6 +60,7 @@ class Rack:
     barcode: str = ""
     present: bool = False
     wells: dict = field(default_factory=dict)  # (row, col) -> Vial
+    format: RackFormat = field(default_factory=lambda: rack_format(DEFAULT_FORMAT))
 
     def axes(self):
         p = math.radians(self.phi_deg)
@@ -65,10 +82,13 @@ class World:
         self.pan_since: float = 0.0  # sim time the pan load last changed
         # Vials set down in a station well (the arm is free meanwhile). The balance pan is `pan`.
         self.in_well: dict = {"scanner": None, "heater": None}
-        # Gripper height (z) at which each station's vial was let go, so a view draws it exactly where the
-        # gripper left it.
-        self.set_down_z: dict = {"scanner": 0.0, "heater": 0.0, "balance": 0.0}
+        # Where each station's vial's bottom was when the gripper let it go, so a view draws it exactly where
+        # the gripper left it.
+        self.set_down_bottom: dict = {"scanner": 0.0, "heater": 0.0, "balance": 0.0}
         self.held: Optional[Vial] = None
+        self.held_offset: float = (
+            0.0  # how far the held vial's top is above the gripper tip
+        )
         self.events: list = []
 
     # ---------------------------------------------------------------- logging
@@ -77,9 +97,7 @@ class World:
 
     # ------------------------------------------------------------------ racks
     def well_xy(self, rack: Rack, row: int, col: int) -> tuple:
-        lay = self.layout
-        along = (col - (lay.n_cols - 1) / 2) * lay.well_pitch
-        across = (row - (lay.n_rows - 1) / 2) * lay.well_pitch
+        along, across = rack.format.centre_xy(row, col)
         e_l, e_s = rack.axes()
         return (
             rack.cx + along * e_l[0] + across * e_s[0],
@@ -87,38 +105,57 @@ class World:
         )
 
     def load_rack(
-        self, slot: int, barcode: str, fill=1.0, content_g=None, cap: str = "blue"
+        self,
+        slot: int,
+        barcode: str,
+        fill=1.0,
+        content_g=None,
+        cap: str = "blue",
+        rack_type: str = DEFAULT_FORMAT,
+        count: int | None = None,
     ) -> None:
-        """Operator places a rack. `fill` is a fraction (filled column-major) or a list of well names; `cap` is
-        the cap colour of its vials."""
+        """Operator places a rack of `rack_type` (racks.py) holding its vials. Which wells: `count` vials
+        (filled column by column), or `fill`, a fraction of the wells or a list of well names. `cap` is the cap
+        colour of its vials."""
         rack = self.racks[slot]
-        lay = self.layout
-        rack.barcode, rack.present, rack.wells = barcode, True, {}
-        total = lay.n_rows * lay.n_cols
-        if isinstance(fill, (list, tuple)):
-            wanted = {str(w).upper() for w in fill}
-            coords = [
-                (r, c)
-                for c in range(lay.n_cols)
-                for r in range(lay.n_rows)
-                if well_name(r, c) in wanted
-            ]
+        fmt = rack_format(rack_type)
+        order = [(r, c) for c in range(fmt.cols) for r in range(fmt.rows)]
+        if count is not None:
+            if not 0 <= int(count) <= fmt.size:
+                raise ValueError(
+                    f"a {fmt.name} rack holds 0..{fmt.size} vials, not {count}"
+                )
+            coords = order[: int(count)]
+        elif isinstance(fill, (list, tuple)):
+            coords = sorted({fmt.parse(w) for w in fill}, key=order.index)
         else:
-            n = round(total * float(fill))
-            coords = [(r, c) for c in range(lay.n_cols) for r in range(lay.n_rows)][:n]
+            coords = order[: round(fmt.size * float(fill))]
+        rack.barcode, rack.present, rack.wells, rack.format = barcode, True, {}, fmt
+        vial = fmt.vial
         for r, c in coords:
-            code = f"{barcode}-{well_name(r, c)}"
+            well = well_name(r, c)
             rack.wells[(r, c)] = Vial(
-                vid=code,
-                barcode=code,
-                empty_g=round(self.rng.uniform(1.70, 1.90), 5),
+                vid=f"{barcode}-{well}",  # the vial's identity in the events: where it was loaded
+                barcode=vial_code(
+                    self.seed, barcode, well
+                ),  # what the code reader reads
+                empty_g=round(self.rng.uniform(*vial.empty_g), 5),
                 content_g=round(
-                    content_g if content_g is not None else self.rng.uniform(0.0, 0.5),
+                    content_g
+                    if content_g is not None
+                    else self.rng.uniform(*vial.content_g),
                     5,
                 ),
                 cap=cap,
+                kind=vial,
             )
-        self.log("rack_loaded", slot=slot, barcode=barcode, vials=len(rack.wells))
+        self.log(
+            "rack_loaded",
+            slot=slot,
+            barcode=barcode,
+            rack_type=fmt.name,
+            vials=len(rack.wells),
+        )
 
     def clear(self) -> None:
         """Every rack removed, nothing in the gripper, on the pan or in a station well; the vial weights start
@@ -130,8 +167,9 @@ class World:
                 self.racks[slot].wells,
             ) = False, "", {}
         self.held = self.pan = None
+        self.held_offset = 0.0
         self.in_well = {"scanner": None, "heater": None}
-        self.set_down_z = {"scanner": 0.0, "heater": 0.0, "balance": 0.0}
+        self.set_down_bottom = {"scanner": 0.0, "heater": 0.0, "balance": 0.0}
         self.rng = random.Random(self.seed)
         self.log("world_cleared")
 
@@ -147,8 +185,8 @@ class World:
         for rack in self.racks.values():
             if not rack.present:
                 continue
-            for r in range(self.layout.n_rows):
-                for c in range(self.layout.n_cols):
+            for r in range(rack.format.rows):
+                for c in range(rack.format.cols):
                     wx, wy = self.well_xy(rack, r, c)
                     if math.hypot(x - wx, y - wy) <= tol:
                         return ("well", rack, r, c)
@@ -183,60 +221,103 @@ class World:
         )
 
     # ---------------------------------------------------------- gripper logic
-    def grip(self, pose) -> str:
-        x, y, z, _ = pose
-        if self.held is not None:
-            return "already_holding"
-        if z > self.layout.grip_z_max:
-            return "closed_empty"
-        if self.station_at(x, y) == "balance" and self.pan is not None:
-            self.held, self.pan = self.pan, None
-            self.pan_since = self.clock.now()
-            self.log("pick", src="balance", vial=self.held.vid)
-            return "gripped"
+    def held_hang(self) -> float:
+        """How far the held vial reaches below the gripper tip (0 with nothing held)."""
+        return 0.0 if self.held is None else self.held.kind.length - self.held_offset
+
+    def tallest_top(self) -> float:
+        """The top of the tallest thing standing on the deck: a rack, a vial in a rack, a station or its vial."""
+        tops = [0.0]
+        for rack in self.racks.values():
+            if rack.present:
+                tops.append(rack.format.rack_height)
+                tops += [
+                    rack.format.seat_z + v.kind.length for v in rack.wells.values()
+                ]
+        for vial in (self.pan, *self.in_well.values()):
+            if vial is not None:
+                tops.append(vial.kind.length)  # station vials stand on the deck
+        return max(tops)
+
+    def vial_under(self, x: float, y: float):
+        """(where, vial, seat z) for the vial standing at (x, y): the balance pan, a station well or a rack well;
+        None when there is none. `where` is "balance", the station's name, or (rack, row, col)."""
         station = self.station_at(x, y)
-        if station in self.in_well and self.in_well[station] is not None:
-            self.held, self.in_well[station] = self.in_well[station], None
-            self.log("pick", src=station, vial=self.held.vid)
-            return "gripped"
+        if station == "balance":
+            return ("balance", self.pan, 0.0) if self.pan is not None else None
+        if station in self.in_well:
+            vial = self.in_well[station]
+            return (station, vial, 0.0) if vial is not None else None
         hit = self.locate(x, y)
         if hit and hit[0] == "well":
             _, rack, r, c = hit
-            vial = rack.wells.pop((r, c), None)
+            vial = rack.wells.get((r, c))
             if vial is not None:
-                self.held = vial
-                self.log(
-                    "pick", src=f"rack{rack.slot}:{well_name(r, c)}", vial=vial.vid
-                )
-                return "gripped"
-        return "closed_empty"
+                return ((rack, r, c), vial, rack.format.seat_z)
+        return None
+
+    def grip(self, pose) -> str:
+        """Close the fingers: they take the vial below if the tip is down around it (at most `grip_above_top`
+        above its top)."""
+        x, y, z, _ = pose
+        if self.held is not None:
+            return "already_holding"
+        found = self.vial_under(x, y)
+        if found is None:
+            return "closed_empty"
+        where, vial, seat = found
+        top = seat + vial.kind.length
+        if z > top + self.layout.grip_above_top:
+            return "closed_empty"
+        if where == "balance":
+            self.pan, self.pan_since, src = None, self.clock.now(), "balance"
+        elif isinstance(where, str):
+            self.in_well[where], src = None, where
+        else:
+            rack, r, c = where
+            del rack.wells[(r, c)]
+            src = f"rack{rack.slot}:{well_name(r, c)}"
+        self.held, self.held_offset = vial, top - z
+        self.log("pick", src=src, vial=vial.vid)
+        return "gripped"
 
     def release(self, pose) -> str:
+        """Open the fingers. The vial lands upright in a free well, station or pan that takes it when its bottom
+        is at most `place_drop_max` above where it stands; otherwise it drops."""
         x, y, z, _ = pose
         v = self.held
         if v is None:
             return "nothing_held"
-        if z <= self.layout.grip_z_max:
-            if self.station_at(x, y) == "balance" and self.pan is None:
-                self.pan, self.held, self.set_down_z["balance"] = v, None, z
-                self.pan_since = self.clock.now()
-                self.log("place", dst="balance", vial=v.vid)
-                return "placed_balance"
-            station = self.station_at(x, y)
-            if station in self.in_well and self.in_well[station] is None:
-                self.in_well[station], self.held, self.set_down_z[station] = v, None, z
-                self.log("place", dst=station, vial=v.vid)
-                return f"placed_{station}"
-            hit = self.locate(x, y)
-            if hit and hit[0] == "well":
-                _, rack, r, c = hit
-                if (r, c) not in rack.wells:
-                    rack.wells[(r, c)] = v
-                    self.held = None
-                    self.log(
-                        "place", dst=f"rack{rack.slot}:{well_name(r, c)}", vial=v.vid
-                    )
-                    return "placed_rack"
+        bottom = z - self.held_hang()
+        upright = bottom <= self.layout.place_drop_max  # seats are all on the deck
+        station = self.station_at(x, y)
+        fits = v.kind.diameter <= self.layout.station_max_vial_d.get(station, 0.0)
+        if upright and fits and station == "balance" and self.pan is None:
+            self.pan, self.held, self.set_down_bottom["balance"] = v, None, bottom
+            self.pan_since = self.clock.now()
+            self.log("place", dst="balance", vial=v.vid)
+            return "placed_balance"
+        if (
+            upright
+            and fits
+            and station in self.in_well
+            and self.in_well[station] is None
+        ):
+            self.in_well[station], self.held = v, None
+            self.set_down_bottom[station] = bottom
+            self.log("place", dst=station, vial=v.vid)
+            return f"placed_{station}"
+        hit = self.locate(x, y)
+        if upright and hit and hit[0] == "well":
+            _, rack, r, c = hit
+            if (
+                r,
+                c,
+            ) not in rack.wells and v.kind.diameter <= rack.format.max_vial_diameter:
+                rack.wells[(r, c)] = v
+                self.held = None
+                self.log("place", dst=f"rack{rack.slot}:{well_name(r, c)}", vial=v.vid)
+                return "placed_rack"
         self.held = None
         self.log("vial_dropped", vial=v.vid, at=[round(x, 1), round(y, 1), round(z, 1)])
         return "dropped"
@@ -260,7 +341,12 @@ class World:
     def snapshot(self) -> dict:
         return {
             "racks": {
-                s: {"present": r.present, "barcode": r.barcode, "vials": len(r.wells)}
+                s: {
+                    "present": r.present,
+                    "barcode": r.barcode,
+                    "rack_type": r.format.name,
+                    "vials": len(r.wells),
+                }
                 for s, r in self.racks.items()
             },
             "balance_pan": self.pan.vid if self.pan else None,

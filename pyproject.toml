@@ -12,6 +12,9 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# the simulator (and its 3D view): small free, open-source libraries for the vials' codes, a Luhn check digit
+# (python-stdnum, LGPL) and the Code 128 barcode drawn on a vial's label (python-barcode, MIT)
+simulator = ["python-stdnum>=2", "python-barcode>=0.15"]
 # the controller's MCP endpoint (make ctl serves it on :8710): FastAPI, uvicorn and the official MCP SDK
 # PyLabRobot at the commit Orca's driver layer (cheshire-drivers 1.2.0) pins, so the controller and Orca share one
 controller = [
