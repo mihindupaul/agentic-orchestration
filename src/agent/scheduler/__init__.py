@@ -9,7 +9,7 @@ plan over the arm and the instruments the controller declares.
 
 The topology and workflow of a job come from the planning agent's compiler (src/agent/compiler.py).
 
-Only core imports without Orca installed; the rest needs Orca and cheshire-drivers (.venv-orca).
+Only core imports without Orca installed; the rest needs Orca and cheshire-drivers (the orca extra).
 """
 
 from .core import (

@@ -3,7 +3,7 @@
 The driver layer is built the way the window builds it: once, from the controller's declaration. Orca calls an arm
 driver with requests that carry a teachpoint, and an instrument driver with an operation name. These tests make
 the same calls directly, so they run in a second instead of the ~40 s an Orca build takes.
-Skipped unless Orca is installed (.venv-orca)."""
+Skipped unless Orca is installed (the orca extra)."""
 
 import asyncio
 import copy

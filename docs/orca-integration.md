@@ -3,11 +3,12 @@
 Verified against Orca 3.1.1 with cheshire-drivers 2.1.1 (Python 3.12). Orca is not modified.
 
 ## Install
-Orca wants its own environment: cheshire-drivers installs a fork of PyLabRobot under the name `pylabrobot`.
+Orca is the `orca` extra of this project (from GitHub at v3.1.1), installed with everything else in one environment:
 ```
-make orca-install      # .venv-orca: Orca from GitHub at v3.1.1, plus this project in editable mode
+make install           # .venv: uv pip install -e ".[dev,simulator,controller,orca,agent,ui]"
 ```
-cheshire-drivers 2.1.1 pins the same PyLabRobot commit as 1.2.0 did, so the project's PyLabRobot pin is unchanged.
+cheshire-drivers installs a fork of PyLabRobot under the name `pylabrobot`; the controller extra pins the same
+commit (see `docs/plr-drivers.md`), so the two never ask for different versions.
 Orca and cheshire-drivers are source-available under SSPL-1.0. This repo only depends on them and does not include
 their code.
 

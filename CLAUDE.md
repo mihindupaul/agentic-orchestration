@@ -31,10 +31,9 @@ pick place scan weigh tare heat temperature heater_off`); `set_rack(bay, rack_ty
 until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well -> `GripperEmpty` (not a fault).
 
 ## Commands
-- `make install` installs the simulator, controller and pytest into the active Python (e.g. a `.venv`);
-  `make orca-install` creates `.venv-orca` with everything: Orca, the agent and its window.
-- `make test` runs pytest with `.venv-orca` if present, else `.venv`; tests that need Orca, the SDK or PySide6
-  skip when those are missing.
+- `make install` creates `.venv` (uv, Python 3.12) with everything: simulator, controller, Orca, the agent and
+  its window (`uv pip install -e ".[dev,simulator,controller,orca,agent,ui]"`).
+- `make test` runs pytest with `.venv`; tests that need Orca, the SDK or PySide6 skip when those are missing.
 - One test: `python -m pytest tests/controller/test_controller.py::test_arm_fault_latches_until_cleared -q`
   (`pythonpath = ["src"]` is set in `pyproject.toml`).
 - Simulator: `make sim-up` (container + RViz) or `make sim` (headless); `make sim-reset` restores the demo deck

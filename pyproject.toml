@@ -23,8 +23,9 @@ controller = [
     "mcp>=1.9",
     "pylabrobot @ git+https://github.com/Cheshire-Labs/pylabrobot.git@c674fa1e575332436160c4ff6592226611363da6",
 ]
-# Orca and its driver layer are installed from the Cheshire Labs repositories, see docs/orca-integration.md
-orca = []
+# Orca and its driver layer, from the Cheshire Labs repositories (see docs/orca-integration.md); its driver layer pins
+# the same PyLabRobot commit as the controller extra, so everything shares one environment
+orca = ["cheshire-orca @ git+https://github.com/Cheshire-Labs/orca.git@v3.1.1"]
 # the planning agent (src/agent): Pydantic AI (Claude, Gemini or local Ollama models) and Pydantic for the workflow spec
 agent = ["pydantic-ai-slim[anthropic,google,openai,mcp]>=1", "pydantic>=2"]
 # the agent's desktop window (python -m agent.ui)

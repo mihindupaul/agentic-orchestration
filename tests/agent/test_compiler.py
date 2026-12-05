@@ -1,6 +1,6 @@
 """The compiler: WorkflowSpec -> Orca topology and workflow, and a compiled plan running end to end.
 
-Needs Orca (.venv-orca) and the agent extra; skipped otherwise. No API calls."""
+Needs Orca (the orca extra) and the agent extra; skipped otherwise. No API calls."""
 
 import asyncio
 

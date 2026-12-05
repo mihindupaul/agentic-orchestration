@@ -33,7 +33,7 @@ Needs [Docker](https://docs.docker.com/get-docker/) (running), [uv](https://docs
 [Gemini API key](https://aistudio.google.com/apikey)).
 ```
 git clone https://github.com/mihindupaul/agentic-orchestration.git && cd agentic-orchestration
-make orca-install                          # Orca, the controller, the agent and its window
+make install                               # one .venv: simulator, controller, Orca, the agent and its window
 make sim-up sim-view                       # simulator + 3D view in your browser (first build: a few minutes)
 make ctl                                   # the controller (API :8700, MCP :8710); leave it running, then:
 make agent-ui                              # model and API key under ⚙, then pick an example and Run on the cell
@@ -110,7 +110,7 @@ validator, compiler and window, with the AI scripted) and the 3D view's scene. S
 | `simulator` | tested |
 | `plr_simulator_drivers` (PyLabRobot-style drivers for the simulator's devices; see `docs/plr-drivers.md`) | tested against the simulator, without the controller |
 | `controller` (deck, operations, service, API, MCP endpoint, CLI; see [its README](src/controller/README.md)) | tested against the simulator |
-| `agent/scheduler` (Orca drivers, devices, Orca embedded) | drivers tested against the simulator in Orca 3.1.1's environment, Orca embedded in-process (`make orca-test`); compiled plans run live through the controller to the simulator |
+| `agent/scheduler` (Orca drivers, devices, Orca embedded) | drivers tested against the simulator on Orca 3.1.1, Orca embedded in-process (`make test`); compiled plans run live through the controller to the simulator |
 | `agent` (planner, validator, compiler, window) | tested without the API (a scripted stand-in) and against the simulator; plans run live on the simulator |
 | `ros2/` | scene tested on the Mac; runs in the container (`ros2/docker`) or the UTM VM (`ros2/vm`) |
 

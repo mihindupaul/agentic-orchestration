@@ -8,7 +8,7 @@ records which PyLabRobot that is, what its driver guide asks, and how the contro
 ## Which PyLabRobot
 Orca does not use PyLabRobot itself, but its driver layer (`cheshire-drivers` 2.1.1) pins a Cheshire Labs fork of it
 at commit `c674fa1` (version string 0.2.2). The controller pins the same commit (`pyproject.toml`, the
-`controller` extra), so the controller and Orca share one PyLabRobot in `.venv-orca`. When Orca's drivers move to
+`controller` extra), so the controller and Orca share one PyLabRobot in `.venv`. When Orca's drivers move to
 another PyLabRobot, the controller's pin moves with them.
 
 The guide is `docs/contributor_guide/device-driver-guide.md` in the fork at that commit (the same text as upstream).
