@@ -92,5 +92,6 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - Secrets stay out of the repository (keys live in the user's Qt settings); never print or commit an API key.
 
 ## Git
-Normal commits on `main` or a branch; no force-push or history rewrites. Ideas not yet planned: "Possible
+Work happens on `development`: commit there (or on a branch from it); `main` only moves when development is
+merged into it. Normal commits only; no force-push or history rewrites. Ideas not yet planned: "Possible
 improvements" in `README.md`.
