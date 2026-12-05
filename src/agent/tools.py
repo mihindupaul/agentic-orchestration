@@ -14,21 +14,26 @@ description of the cell; what stands on the deck comes from the person:
                     (validator.py), before it is accepted
   mark_plan_ready   say the accepted spec is the plan to run: nothing left for the person to decide. Only then
                     does the application offer the plan for approval and the run
-  ask_rack_setup    when the request does not say what stands in a bay, ask the person: the window shows a dialog
-                    (rack type, a grid of wells to click). The answer is the rack's contents: it goes into the
-                    spec (`racks`), the deck the plan relies on (the cell cannot see its racks)
-  ask_vial_selection  when the request leaves unclear which of a bay's vials to work on, let the person pick them in
-                    the same grid (only wells known to hold a vial can be picked; nothing said about the bay: the
-                    rack type too). The answer is a choice: it comes back to the AI to use as the process's source
+  ask_rack_setup    when the request does not say what stands in some bays, ask the person about all of them at once:
+                    the window shows one dialog, a tab per bay (rack type, a grid of wells to click). The answers are
+                    the racks' contents: they go into the spec (`racks`), the deck the plan relies on (the cell
+                    cannot see its racks)
+  ask_vial_selection  let the person pick wells of a bay in the same grid: which vials to work on (source: only wells
+                    known to hold a vial), where vials go (destination: `count` wells in the order picked) or where
+                    they wait during a swap (transit: free wells only). Nothing said about the bay: the rack type
+                    too. The answer is a choice: it comes back to the AI to use as source, destination or transit
                     wells, and only its rack type goes into `racks`
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
+from pydantic import BaseModel, Field
 from pydantic_ai import ModelRetry, Tool
 
 from .inventory import Inventory
@@ -51,13 +56,28 @@ class PlanBox:
     selections: dict = field(
         default_factory=dict
     )  # bay -> the vials the person picked to work on
+    places: dict = field(
+        default_factory=dict
+    )  # (role, bay) -> the wells the person picked as destinations or transit wells, in order
 
 
-# What the application gives the agent to ask the person about a bay: called with {"purpose", "bay", "question",
-# "rack_type", "wells", "rack_types"} and, to choose vials, "available" (the wells holding a vial). `purpose` is
-# "setup" (what stands in the bay: the answer is its contents) or "select" (which of its vials to work on: the
-# answer is a choice among `available`). It returns {"rack_type", "wells"} as the person chose, or None when they
-# gave no answer. It may block until they have answered.
+class BayGuess(BaseModel):
+    """A bay to ask about, with the AI's guess from the request's words only."""
+
+    bay: int
+    rack_type: str | None = Field(
+        None, description="a rack type describe_cell lists, or null"
+    )
+    wells: list[str] | None = Field(
+        None, description="the wells holding vials, or null"
+    )
+
+
+# What the application gives the agent to ask the person about the deck. For "setup" (what stands in some bays: the
+# answers are their contents) it is called with {"purpose", "question", "bays": [{"bay", "rack_type", "wells"}],
+# "rack_types"} and returns {bay: {"rack_type", "wells"}}; for "select" (which of a bay's vials to work on: a choice)
+# with {"purpose", "bay", "question", "rack_type", "wells", "available", "rack_types"} and returns {"rack_type",
+# "wells"}. None when the person gave no answer. It may block until they have answered.
 RackAsker = Callable[[dict], dict | None]
 
 
@@ -74,6 +94,19 @@ def named_in(rack_type: str | None, words: str, catalog: dict) -> bool:
         for sep in ("-", " ", "")
         for kind in ("position", "well", "place")
     )
+
+
+# A reply that says a dialog will come instead of calling the tool: "I'll show you the grid", "let me ask you".
+_PROMISED_DIALOG = re.compile(
+    r"\b(i\s*('ll|will)|let me)\s+(then\s+)?(ask|show|open|present|bring up|let you (pick|choose|click|select))\b",
+    re.IGNORECASE,
+)
+
+
+def promises_a_dialog(reply: str) -> bool:
+    """Whether the AI's reply says it will ask the person something in a dialog (which it can only do by calling
+    the tool, during its turn)."""
+    return bool(_PROMISED_DIALOG.search(reply))
 
 
 def make_tools(
@@ -115,7 +148,7 @@ def make_tools(
             if unsaid:
                 raise ModelRetry(
                     f"nobody has said what stands in bay(s) {', '.join(map(str, unsaid))}: call ask_rack_setup "
-                    "for each first (or ask_vial_selection, when the person is to pick which vials to work on); "
+                    "once with all of them first (or ask_vial_selection, when the person is to pick which vials to work on); "
                     "the cell cannot see its racks. Then submit again"
                 )
         report = validate(checked, inventory)  # the deck as it is now
@@ -148,129 +181,239 @@ def make_tools(
         box.ready, box.ready_note = True, note
         return f"plan {box.spec.name} is ready for approval"
 
-    def ask_rack_setup(
-        bay: int,
-        question: str,
-        rack_type: str | None = None,
-        wells: list[str] | None = None,
-    ) -> str:
-        """Ask the person which rack type stands in a bay and which of its wells hold vials. Call it for every bay
-        the plan takes vials from or puts vials into whose rack type and vials the request does not state
-        exactly (the cell cannot see its racks, so only the person can say). The
-        application shows them a dialog with the rack types and a grid of wells to click; their answer is what
-        stands in the bay (not a choice of vials to work on: that is ask_vial_selection) and goes into the spec's
-        `racks` for you. Ask once per bay, before submitting.
+    def ask_rack_setup(question: str, bays: list[BayGuess]) -> str:
+        """Ask the person what stands in some bays: each bay's rack type and which of its wells hold vials. Call it
+        once, with every bay the plan takes vials from or puts vials into whose rack type and vials the request does
+        not state exactly (the cell cannot see its racks, so only the person can say). The application shows them
+        one dialog with a tab per bay (rack types and a grid of wells to click); their answers are what stands in
+        those bays (not a choice of vials to work on: that is ask_vial_selection) and go into the spec's `racks`
+        for you. Bays they already described are not asked again: their earlier answers come back.
 
         Args:
-            bay: The bay to ask about.
             question: One sentence for the person: what you need to know.
-            rack_type: Your guess from the request's words only (a rack type describe_cell lists), or null.
-            wells: Your guess from the request's words only, or null.
+            bays: Every bay to ask about, each with your guess from the request's words only, or nulls.
         """
+        wanted = list({b.bay: b for b in bays}.values())  # one entry per bay
         if ask_rack is None:
+            names = ", ".join(str(b.bay) for b in wanted)
             return (
-                "no dialog can be shown here: ask the person in your reply which rack type stands in bay "
-                f"{bay} and which wells hold vials"
+                f"no dialog can be shown here: ask the person in your reply which rack type stands in bay(s) {names} "
+                "and which wells hold vials"
             )
-        earlier = _answered(bay)
-        if earlier:  # the person has said their word on this bay: never ask twice
-            return earlier
         catalog = inventory.capabilities()["deck"]["rack_types"]
-        if not named_in(rack_type, words, catalog):
-            rack_type = (
-                None  # nobody named it: the person chooses, nothing is chosen for them
+        earlier = {
+            b.bay: json.loads(_answered(b.bay)) for b in wanted if _answered(b.bay)
+        }
+        ask = [
+            b for b in wanted if b.bay not in earlier
+        ]  # the person has said their word on the others
+        answers = {}
+        if ask:
+            reply = ask_rack(
+                {
+                    "purpose": "setup",
+                    "question": question,
+                    "bays": [
+                        {
+                            "bay": b.bay,
+                            # a guess nobody named is dropped: the person chooses, nothing is chosen for them
+                            "rack_type": b.rack_type
+                            if named_in(b.rack_type, words, catalog)
+                            else None,
+                            "wells": b.wells,
+                        }
+                        for b in ask
+                    ],
+                    "rack_types": catalog,
+                }
             )
-        answer = ask_rack(
-            {
-                "purpose": "setup",
-                "bay": bay,
-                "question": question,
-                "rack_type": rack_type,
-                "wells": wells,
-                "rack_types": catalog,
-            }
-        )
-        if not answer:
-            return (
-                f"the person closed the dialog without answering for bay {bay}: ask in your reply, and do not "
-                "assume a rack type or vials"
-            )
-        if answer["rack_type"] not in catalog:
-            raise ModelRetry(
-                f"the dialog answered an unknown rack type {answer['rack_type']!r}"
-            )
-        said = RackSetup(
-            bay=bay, rack_type=answer["rack_type"], wells=answer.get("wells")
-        )
-        box.rack_answers[bay] = said
+            if not reply:
+                return json.dumps(
+                    {
+                        "earlier": earlier,
+                        "note": "the person closed the dialog without answering for bay(s) "
+                        + ", ".join(str(b.bay) for b in ask)
+                        + ": ask in your reply, and do not assume a rack type or vials",
+                    }
+                )
+            for bay, answer in reply.items():
+                if answer["rack_type"] not in catalog:
+                    raise ModelRetry(
+                        f"the dialog answered an unknown rack type {answer['rack_type']!r}"
+                    )
+                said = RackSetup(
+                    bay=bay, rack_type=answer["rack_type"], wells=answer.get("wells")
+                )
+                box.rack_answers[bay] = said
+                answers[bay] = {
+                    "rack_type": said.rack_type,
+                    "wells": said.wells,
+                    "count": len(said.wells or []),
+                }
         return json.dumps(
             {
-                "bay": bay,
-                "rack_type": said.rack_type,
-                "wells": said.wells,
-                "count": len(said.wells or []),
-                "note": "the person's answer; it is put into the spec's racks when you submit",
+                "answers": answers,
+                "earlier": earlier,
+                "note": "the person's answers; they are put into the spec's racks when you submit. They say what "
+                "stands in the bays, not which vials to work on or where they go: if the request leaves that open "
+                "(a number of vials, 'different locations'), ask with ask_vial_selection next, never pick for the "
+                "person",
             }
         )
 
     def ask_vial_selection(
-        bay: int, question: str, wells: list[str] | None = None
+        bay: int,
+        question: str,
+        wells: list[str] | None = None,
+        role: Literal["source", "destination", "transit"] = "source",
+        count: int | None = None,
+        paired_with: list[str] | None = None,
+        exclude: list[str] | None = None,
+        freed: list[str] | None = None,
     ) -> str:
-        """Let the person pick which of a bay's vials to work on, when the request leaves the choice unclear ("weigh
-        some of the vials in bay 4", "the light ones", "a few from each column"). The window shows the bay's rack
-        as a grid where only wells holding a vial can be picked. The answer is the person's choice of vials to
-        process, not what the rack holds: use it for the process's source wells. What stands in the bay is
-        ask_rack_setup's question, not this one.
+        """Let the person pick wells of a bay in its rack's grid, for one of three roles:
+
+        - source: which of the bay's vials to work on, when the request leaves the choice unclear ("weigh some of
+          the vials in bay 4", "the light ones"). Only wells holding a vial can be picked. Use the answer as the
+          process's source `wells`.
+        - destination: where vials end up, when the request does not say (it names no wells, and neither "back"
+          nor "the same positions"). The person picks `count` wells in order, the first for the first vial of
+          `paired_with`, and so on; only free wells, or wells the plan empties first (a swap), can be picked.
+          Use the answer as the destination `wells`, in that order.
+        - transit: free wells where vials wait during the run, e.g. a third place when swapping full racks (one
+          per cycle). The person picks `count` free wells. Put them in the spec's `transit`.
+
+        Every answer is the person's choice, not what the rack holds: what stands in the bay is ask_rack_setup's
+        question.
 
         Args:
-            bay: The bay to choose vials from.
-            question: One sentence for the person: which vials, for what.
+            bay: The bay to pick wells in.
+            question: One sentence for the person: which wells, for what.
             wells: Your guess from the request's words only, or null.
+            role: "source", "destination" or "transit".
+            count: How many wells to pick: for source, the number of vials the request names ("3 vials"), or
+                null; for destination and transit, required (the number of vials, or of cycles).
+            paired_with: For destination: the vials they receive, in order, as "bay well" ("3 A1"), shown to
+                the person next to their picks.
+            exclude: For transit: wells of this bay the plan already takes vials from or puts vials into.
+            freed: For destination: wells of this bay whose vials the plan moves out first (a swap), unless the
+                person picked them in a dialog already.
         """
+        placing = role != "source"
+        what = {
+            "source": "which vials of",
+            "destination": "where in",
+            "transit": "which free wells of",
+        }[role]
         if ask_rack is None:
-            return f"no dialog can be shown here: ask the person in your reply which vials of bay {bay} to work on"
+            return f"no dialog can be shown here: ask the person in your reply {what} bay {bay} to use"
+        if placing and (count is None or count < 1):
+            raise ModelRetry(
+                f"say how many wells the person is to pick ({role}: count)"
+            )
         if (
-            bay in box.selections
+            not placing and bay in box.selections
         ):  # chosen already: the same question again gets the same answer
             return _answered(bay)
+        if placing and (role, bay) in box.places:
+            return json.dumps(
+                {
+                    "bay": bay,
+                    "role": role,
+                    "chosen": box.places[(role, bay)],
+                    "note": f"the person already picked these {role} wells: use them, do not ask again",
+                }
+            )
         said = box.rack_answers.get(bay)
-        # Wells known to hold vials: only those can be picked. Nothing said about the bay: the person picks the rack
-        # type and the vials, any well.
+        catalog = inventory.capabilities()["deck"]["rack_types"]
         kind = said.rack_type if said is not None else None
-        available = (
+        known = (
             list(said.wells) if said is not None and said.wells is not None else None
         )
+        # source: only wells known to hold a vial (nothing said: any well); destination: any well; transit: wells
+        # neither holding a vial nor used by the plan
+        available = known if not placing else None
+        taken = []
+        if (
+            role == "destination" and known is not None
+        ):  # a well holding a vial the plan does not move out
+            leaving = set(box.selections.get(bay, ())) | {
+                w.upper() for w in freed or ()
+            }
+            taken = sorted(set(known) - leaving)
+        if role == "transit":
+            taken = sorted(
+                set(known or ())
+                | {w.upper() for w in exclude or ()}
+                | set(box.selections.get(bay, ()))
+                | set(box.places.get(("destination", bay), ()))
+            )
+        if role == "transit" and kind in catalog:
+            size = catalog[kind]["rows"] * catalog[kind]["cols"]
+            if size - len(taken) < count:  # no dialog with nothing to pick
+                return (
+                    f"bay {bay} has {max(size - len(taken), 0)} free well(s) the plan does not use, by what the "
+                    f"person said: ask for transit wells in another bay the plan does not use"
+                )
         answer = ask_rack(
             {
                 "purpose": "select",
+                "role": role,
                 "bay": bay,
                 "question": question,
                 "rack_type": kind,
                 "wells": wells,
                 "available": available,
-                "rack_types": inventory.capabilities()["deck"]["rack_types"],
+                "taken": taken,
+                "count": count,
+                "paired_with": paired_with,
+                "rack_types": catalog,
             }
         )
         if not answer:
             return (
-                f"the person closed the dialog without choosing vials in bay {bay}: ask in your reply, and do not "
-                "guess which vials"
+                f"the person closed the dialog without choosing {what} bay {bay} to use: ask in your reply, and do "
+                "not guess"
             )
-        chosen = [w for w in answer["wells"] if available is None or w in available]
-        box.selections[bay] = chosen
+        chosen = [
+            w
+            for w in answer["wells"]
+            if (available is None or w in available) and w not in taken
+        ]
         if (
             said is None
-        ):  # the rack type the person picked is said now; which other wells hold vials is not
+        ):  # the rack type the person picked is said now; which wells hold vials is not
             box.rack_answers[bay] = RackSetup(
                 bay=bay, rack_type=answer["rack_type"], wells=None
+            )
+        if not placing:
+            box.selections[bay] = chosen
+            note = (
+                "the vials the person chose to work on: use them as the process's source wells (`wells`). This "
+                "is a choice, not what the rack holds."
+            )
+        elif (
+            not chosen
+        ):  # nothing usable picked: not an answer, so the question may be asked again
+            return (
+                f"the person picked no usable {role} wells in bay {bay}: ask again (maybe in another bay) or in "
+                "your reply"
+            )
+        else:
+            box.places[(role, bay)] = chosen
+            note = (
+                "the wells the person chose as destinations, in order: use them as the destination `wells` of "
+                "the vials they were paired with, in this order."
+                if role == "destination"
+                else "the free wells the person chose for vials to wait in: put them in the spec's `transit`."
             )
         return json.dumps(
             {
                 "bay": bay,
+                "role": role,
                 "chosen": chosen,
                 "count": len(chosen),
-                "note": "the vials the person chose to work on: use them as the process's source wells "
-                "(`wells`). This is a choice, not what the rack holds.",
+                "note": note,
             }
         )
 

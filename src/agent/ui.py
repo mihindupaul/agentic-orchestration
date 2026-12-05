@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
@@ -967,25 +968,36 @@ class Window(QMainWindow):
         self.planner.start()
 
     def answer_rack(self, box: dict) -> None:
-        """The AI asks which rack stands in a bay and which wells hold vials: show the rack dialog and put the
-        person's answer into `box` (nothing when they cancel). Runs on the window's thread; the planner waits."""
+        """The AI asks about the deck: what stands in some bays (all in one dialog, a tab per bay) or which of a
+        bay's vials to work on. Show the dialog and put the person's answer into `box` (nothing when they cancel).
+        Runs on the window's thread; the planner waits."""
         if self._from_abandoned() or self.closing:
             return
-        dialog = RackSetupDialog(box, self)
+        choosing = box.get("purpose") == "select"
+        dialog = RackSetupDialog(box, self) if choosing else RackDeckDialog(box, self)
+        bays = [box["bay"]] if choosing else [b["bay"] for b in box["bays"]]
         if self.show_centered(dialog) != QDialog.Accepted:
-            self.activity.append(("you", f"(no answer about bay {box['bay']})"))
+            self.activity.append(
+                (
+                    "you",
+                    f"(no answer about bay{'s' if len(bays) > 1 else ''} {', '.join(map(str, bays))})",
+                )
+            )
             return
         box["answer"] = answer = dialog.answer()
-        wells = answer["wells"]
-        shown = ", ".join(wells[:12]) + (" ..." if len(wells) > 12 else "")
-        if box.get("purpose") == "select":  # a choice of vials, not what the rack holds
-            said = f"work on {len(wells)} vial(s) of bay {box['bay']}" + (
-                f": {shown}" if wells else ""
-            )
+        if choosing:  # a choice, not what the rack holds
+            wells, role = answer["wells"], box.get("role") or "source"
+            shown = f": {_short_wells(wells)}" if wells else ""
+            said = {
+                "source": f"work on {len(wells)} vial(s) of bay {box['bay']}{shown}",
+                "destination": f"put the vials into bay {box['bay']}{shown}",
+                "transit": f"vials may wait in bay {box['bay']}{shown}",
+            }[role]
         else:
-            said = (
-                f"bay {box['bay']} holds a {answer['rack_type']} rack with {len(wells)} vial(s)"
-                + (f" ({shown})" if wells else "")
+            said = "; ".join(
+                f"bay {bay} holds a {a['rack_type']} rack with {len(a['wells'])} vial(s)"
+                + (f" ({_short_wells(a['wells'])})" if a["wells"] else "")
+                for bay, a in answer.items()
             )
         self.activity.append(("you", said))
         self._show_conversation(planning=True)
@@ -1317,41 +1329,73 @@ QPushButton:hover { background: #c8e6c9; color: #1b5e20; }
 """
 
 
-class RackSetupDialog(QDialog):
-    """A bay's rack as a grid of wells to click, for one of two questions (`purpose`), which mean different things:
+def _banner(lead: str, asked: str) -> QLabel:
+    """The AI's question at the top of a rack dialog, first and prominent: the dialog opens in the middle of a
+    conversation, so the person sees at once what is being asked."""
+    label = QLabel(
+        f"<div style='font-size:11pt'>{lead}</div>"
+        f"<div style='font-size:14pt; font-weight:bold'>{html.escape(asked)}</div>"
+    )
+    label.setWordWrap(True)
+    label.setStyleSheet(QUESTION_STYLE)
+    label.setMinimumWidth(420)
+    return label
+
+
+def _sorted_types(types: dict) -> dict:
+    """name -> the rack type as the cell publishes it, the most wells first (96, 54, ... 6)."""
+    return dict(sorted(types.items(), key=lambda kv: -kv[1]["rows"] * kv[1]["cols"]))
+
+
+class RackPanel(QWidget):
+    """One bay's rack as a grid of wells to click, for one of two questions (`purpose`), which mean different things:
 
       setup   what stands in the bay (`ask_rack_setup`): the person picks the rack type and the wells holding a
               vial. The answer is the rack's contents: the deck a plan relies on (the cell cannot see it).
       select  which of the bay's vials to work on (`ask_vial_selection`): the rack type is fixed and only wells
               holding a vial can be picked. The answer is a choice, not the rack's contents.
 
-    A drop-down shows the rack type; the grid shows its wells, A1 at the top left, one button per well, green when
-    picked. A row letter or column number picks or clears that row or column; Select all, Select none and Invert
-    act on many at once (in select mode, only on wells holding a vial)."""
+    A drop-down shows the rack type (none chosen unless the conversation named it); the grid shows its wells, A1 at
+    the top left, one button per well, green when picked. A row letter or column number picks or clears that row or
+    column; Select all, Select none and Invert act on many at once (in select mode, only on wells holding a vial).
+    `changed` fires on every change."""
 
-    def __init__(self, question: dict, parent=None):
-        super().__init__(parent)
-        bay = question["bay"]
-        self.purpose = question.get("purpose", "setup")
-        choosing = self.purpose == "select"
+    changed = Signal()
+
+    def __init__(
+        self,
+        types: dict,
+        purpose: str = "setup",
+        rack_type=None,
+        wells=None,
+        available=None,
+        role: str = "source",
+        taken=(),
+        count: int | None = None,
+        paired_with=None,
+    ):
+        super().__init__()
+        self.purpose = purpose
+        choosing = purpose == "select"
+        # destination or transit wells: exactly `count` of them, in the order clicked (a destination pairs with its
+        # vial in order); `taken` wells (holding a vial, or used by the plan) cannot be picked
+        self.role = role if choosing else "setup"
+        self.placing = self.role in ("destination", "transit")
+        self.taken = {w.upper() for w in taken or ()}
+        self.need = (
+            count if choosing else None
+        )  # a number the request stated, or the wells to place
+        self.paired_with = list(paired_with or [])
+        self.order: list = []  # picked wells, in the order clicked
         # select: only these wells (the ones holding a vial) can be picked; setup: any well
-        known = question.get(
-            "available"
-        )  # the wells known to hold a vial; None: nobody said
         self.available = (
-            {w.upper() for w in known} if choosing and known is not None else None
+            {w.upper() for w in available}
+            if choosing and available is not None
+            else None
         )
-        self.setWindowTitle(
-            f"Bay {bay}: " + ("choose vials" if choosing else "rack and vials")
-        )
-        # name -> the rack type as the cell publishes it, the most wells first (96, 54, ... 6)
-        self.types = dict(
-            sorted(
-                question["rack_types"].items(),
-                key=lambda kv: -kv[1]["rows"] * kv[1]["cols"],
-            )
-        )
+        self.types = _sorted_types(types)
         self.buttons: dict = {}  # well name -> its button, for the rack type shown
+        self.headers: dict = {}
         self.kind = QComboBox()
         for name, t in self.types.items():
             vial = t["vial"]
@@ -1359,15 +1403,14 @@ class RackSetupDialog(QDialog):
                 f"{name}: {t['rows']} x {t['cols']}, {vial['name']} ({vial['diameter']:g} mm)",
                 name,
             )
-        guess = question.get("rack_type")
-        if guess in self.types:  # named in the conversation: open with it chosen
-            self.kind.setCurrentIndex(list(self.types).index(guess))
+        if rack_type in self.types:  # named in the conversation: open with it chosen
+            self.kind.setCurrentIndex(list(self.types).index(rack_type))
         else:  # nobody named it: nothing is chosen for the person
             self.kind.insertItem(0, "— choose the rack type —", None)
             self.kind.setCurrentIndex(0)
         # choosing vials in a bay already described: its rack is what was said; otherwise the person says it here
         self.kind.setEnabled(
-            not (choosing and guess in self.types and known is not None)
+            not (choosing and rack_type in self.types and available is not None)
         )
         self.grid_box = QWidget()
         self.grid = QGridLayout(self.grid_box)
@@ -1377,6 +1420,11 @@ class RackSetupDialog(QDialog):
             QGridLayout.SetFixedSize
         )  # the grid keeps its size, not the dialog's
         self.count = QLabel()
+        self.pairs = (
+            QLabel()
+        )  # destination: which vial goes to which picked well, as the person picks
+        self.pairs.setWordWrap(True)
+        self.pairs.setVisible(self.placing)
         tools = QHBoxLayout()
         for text, action in (
             ("Select all", self.select_all),
@@ -1388,41 +1436,20 @@ class RackSetupDialog(QDialog):
             tools.addWidget(button)
         tools.addStretch(1)
         tools.addWidget(self.count)
-        done = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            accepted=self.accept,
-            rejected=self.reject,
-        )
-        self.ok = done.button(QDialogButtonBox.Ok)
         layout = QVBoxLayout(self)
-        # The AI's question, first and prominent: the dialog opens in the middle of a conversation, so the person
-        # sees at once what is being asked and about which bay.
-        asked = question.get("question") or (
-            f"Which vials of bay {bay}?"
-            if choosing
-            else f"Which rack stands in bay {bay}?"
-        )
-        lead = (
-            f"Choose the vials to work on in <b>bay {bay}</b>:"
-            if choosing
-            else f"Say what stands in <b>bay {bay}</b>:"
-        )
-        self.ask = QLabel(
-            f"<div style='font-size:11pt'>{lead}</div>"
-            f"<div style='font-size:14pt; font-weight:bold'>{html.escape(asked)}</div>"
-        )
-        self.ask.setWordWrap(True)
-        self.ask.setStyleSheet(QUESTION_STYLE)
-        self.ask.setMinimumWidth(420)
-        layout.addWidget(self.ask)
         form = QFormLayout()
         form.addRow("Rack type", self.kind)
         layout.addLayout(form)
         layout.addWidget(
             QLabel(
                 (
-                    "Vials to work on (grey wells are empty): click a vial to pick it, a row letter or column number"
-                    " for the whole line."
+                    f"Pick {count} well(s) in the order the vials go there: the first for the first vial, and so on."
+                    if self.role == "destination"
+                    else f"Pick {count} free well(s) where vials can wait (grey wells hold a vial or are used by "
+                    "the plan)."
+                    if self.role == "transit"
+                    else "Vials to work on (grey wells are empty): click a vial to pick it, a row letter or column "
+                    "number for the whole line."
                     if self.available is not None
                     else "Vials to work on: click a well to pick it, a row letter or column number for the whole line."
                 )
@@ -1433,9 +1460,10 @@ class RackSetupDialog(QDialog):
         )
         layout.addWidget(self.grid_box, alignment=Qt.AlignHCenter)
         layout.addLayout(tools)
-        layout.addWidget(done)
+        layout.addWidget(self.pairs)
         self.kind.currentIndexChanged.connect(lambda _: self._build_grid())
-        self._build_grid(set(w.upper() for w in question.get("wells") or []))
+        self.order = [w.upper() for w in wells or []]
+        self._build_grid(set(self.order))
 
     def rack_type(self) -> str:
         return self.kind.currentData()
@@ -1454,7 +1482,6 @@ class RackSetupDialog(QDialog):
         self.buttons = {}
         self.headers = {}
         if self.rack_type() is None:  # no rack type yet: no grid, and nothing to answer
-            self.ok.setEnabled(False)
             self._update_count()
             return
         placeholder = self.kind.findData(None)
@@ -1462,7 +1489,6 @@ class RackSetupDialog(QDialog):
             self.kind.blockSignals(True)
             self.kind.removeItem(placeholder)
             self.kind.blockSignals(False)
-        self.ok.setEnabled(True)
         t = self.types[self.rack_type()]
         letters = "ABCDEFGHIJKLMNOP"[: t["rows"]]
         size = max(26, min(48, 360 // max(t["cols"], 1)))  # fewer wells, bigger buttons
@@ -1483,10 +1509,12 @@ class RackSetupDialog(QDialog):
                 button.setProperty("edge_top", row == 0)  # the matrix's outer lines
                 button.setProperty("edge_left", col == 0)
                 button.setStyleSheet(WELL_STYLE)
-                pickable = self.available is None or name in self.available
+                pickable = (
+                    self.available is None or name in self.available
+                ) and name not in self.taken
                 button.setEnabled(pickable)
                 button.setChecked(pickable and name in selected)
-                button.toggled.connect(lambda _=False: self._update_count())
+                button.toggled.connect(lambda on, name=name: self._toggled(name, on))
                 self.grid.addWidget(button, row + 1, col + 1)
                 self.buttons[name] = button
         self._update_count()
@@ -1512,10 +1540,26 @@ class RackSetupDialog(QDialog):
         for b in line:
             b.setChecked(not full)
 
+    def _toggled(self, name: str, on: bool) -> None:
+        if on and name not in self.order:
+            self.order.append(name)
+        elif not on and name in self.order:
+            self.order.remove(name)
+        self._update_count()
+
     def selected(self) -> list:
-        """The wells holding a vial, column by column (A1, B1, ..., A2, ...)."""
+        """The picked wells: destination and transit wells in the order clicked, others column by column (A1, B1,
+        ..., A2, ...)."""
         names = [n for n, b in self.buttons.items() if b.isChecked()]
+        if self.placing:
+            return [w for w in self.order if w in names]
         return sorted(names, key=lambda w: (int(w[1:]), w[0]))
+
+    def complete(self) -> bool:
+        """A rack type, and for destination or transit wells exactly as many as asked for."""
+        return self.rack_type() is not None and (
+            self.need is None or len(self.selected()) == self.need
+        )
 
     def _set(self, state) -> None:
         for button in self.buttons.values():
@@ -1534,8 +1578,19 @@ class RackSetupDialog(QDialog):
         self._set(lambda on: not on)
 
     def _update_count(self) -> None:
+        self.changed.emit()
+        if self.placing and self.paired_with:
+            picked = self.selected()
+            self.pairs.setText(
+                "  ".join(
+                    f"{vial} → {picked[i] if i < len(picked) else '?'}"
+                    for i, vial in enumerate(self.paired_with)
+                )
+            )
         if self.rack_type() is None:
             self.count.setText("choose the rack type first")
+        elif self.need is not None:
+            self.count.setText(f"{len(self.selected())} of {self.need} wells picked")
         elif self.available is None:
             what = "picked" if self.purpose == "select" else "wells"
             self.count.setText(f"{len(self.selected())} of {len(self.buttons)} {what}")
@@ -1544,6 +1599,124 @@ class RackSetupDialog(QDialog):
 
     def answer(self) -> dict:
         return {"rack_type": self.rack_type(), "wells": self.selected()}
+
+
+class RackSetupDialog(QDialog):
+    """One bay's rack panel (`RackPanel`) under the AI's question, with OK and Cancel: the window asks it to choose
+    which of a bay's vials to work on (`ask_vial_selection`). The panel's controls are reachable on the dialog."""
+
+    def __init__(self, question: dict, parent=None):
+        super().__init__(parent)
+        bay = question["bay"]
+        choosing = question.get("purpose", "setup") == "select"
+        role = question.get("role") or "source"
+        title, lead = {
+            "source": (
+                "choose vials",
+                f"Choose the vials to work on in <b>bay {bay}</b>:",
+            ),
+            "destination": (
+                "where the vials go",
+                f"Choose where the vials go in <b>bay {bay}</b>:",
+            ),
+            "transit": (
+                "where vials wait",
+                f"Choose free wells in <b>bay {bay}</b> where vials can wait:",
+            ),
+        }[role]
+        self.setWindowTitle(f"Bay {bay}: " + (title if choosing else "rack and vials"))
+        self.panel = RackPanel(
+            question["rack_types"],
+            question.get("purpose", "setup"),
+            question.get("rack_type"),
+            question.get("wells"),
+            question.get("available"),
+            role=role,
+            taken=question.get("taken") or (),
+            count=question.get("count"),
+            paired_with=question.get("paired_with"),
+        )
+        done = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+            accepted=self.accept,
+            rejected=self.reject,
+        )
+        self.ok = done.button(QDialogButtonBox.Ok)
+        asked = question.get("question") or (
+            f"Which vials of bay {bay}?"
+            if choosing
+            else f"Which rack stands in bay {bay}?"
+        )
+        if not choosing:
+            lead = f"Say what stands in <b>bay {bay}</b>:"
+        self.ask = _banner(lead, asked)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.ask)
+        layout.addWidget(self.panel)
+        layout.addWidget(done)
+        self.panel.changed.connect(self._ready)
+        self._ready()
+
+    def __getattr__(self, name):  # the panel's controls, as if they were the dialog's
+        panel = self.__dict__.get("panel")
+        if panel is None:
+            raise AttributeError(name)
+        return getattr(panel, name)
+
+    def _ready(self) -> None:
+        self.ok.setEnabled(self.panel.complete())
+
+    def answer(self) -> dict:
+        return self.panel.answer()
+
+
+class RackDeckDialog(QDialog):
+    """What stands in several bays, asked once (`ask_rack_setup`): the AI's question on top, one tab per bay, each a
+    rack panel (`RackPanel`: rack type and the wells holding a vial). A tab shows a tick once its bay has a rack
+    type; OK is enabled when every bay has one, so the person answers them all at once."""
+
+    def __init__(self, question: dict, parent=None):
+        super().__init__(parent)
+        bays = question["bays"]
+        names = ", ".join(str(b["bay"]) for b in bays)
+        self.setWindowTitle(
+            f"Bay{'s' if len(bays) > 1 else ''} {names}: racks and vials"
+        )
+        self.tabs = QTabWidget()
+        self.panels: dict = {}  # bay -> its panel
+        for b in bays:
+            panel = RackPanel(
+                question["rack_types"], "setup", b.get("rack_type"), b.get("wells")
+            )
+            panel.changed.connect(self._ready)
+            self.panels[b["bay"]] = panel
+            self.tabs.addTab(panel, f"Bay {b['bay']}")
+        done = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+            accepted=self.accept,
+            rejected=self.reject,
+        )
+        self.ok = done.button(QDialogButtonBox.Ok)
+        lead = f"Say what stands in <b>bay{'s' if len(bays) > 1 else ''} {names}</b>:"
+        self.ask = _banner(
+            lead, question.get("question") or f"Which racks stand in bays {names}?"
+        )
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.ask)
+        layout.addWidget(self.tabs)
+        layout.addWidget(done)
+        self._ready()
+
+    def _ready(self) -> None:
+        """Tick each bay with a rack type; OK only when every bay has one."""
+        for i, (bay, panel) in enumerate(self.panels.items()):
+            done = panel.rack_type() is not None
+            self.tabs.setTabText(i, f"Bay {bay}" + (" ✓" if done else ""))
+        self.ok.setEnabled(all(p.rack_type() is not None for p in self.panels.values()))
+
+    def answer(self) -> dict:
+        """{bay: {"rack_type", "wells"}} for every bay."""
+        return {bay: panel.answer() for bay, panel in self.panels.items()}
 
 
 def _short_wells(wells: list) -> str:

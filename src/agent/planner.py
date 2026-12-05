@@ -38,8 +38,10 @@ from typing import Callable
 import pydantic_ai
 from pydantic_ai import (
     Agent,
+    AgentRetries,
     ModelRequest,
     ModelResponse,
+    ModelRetry,
     ModelSettings,
     TextPart,
     UnexpectedModelBehavior,
@@ -52,7 +54,7 @@ from pydantic_ai.models import Model
 
 from .inventory import Inventory
 from .spec import WorkflowSpec
-from .tools import PlanBox, make_tools
+from .tools import PlanBox, make_tools, promises_a_dialog
 from .validator import Report
 
 # no console banner from the library in the window's terminal
@@ -112,7 +114,7 @@ class PlanResult:
     # every turn so far, as text: pass it as the next `history`
     conversation: list = field(default_factory=list)
     # what the person answered in the window's dialogs so far ({"racks": {bay: RackSetup}, "selections": {bay:
-    # wells}}): it belongs to the conversation, so pass it as the next `answers`
+    # wells}, "places": {(role, bay): wells}}): it belongs to the conversation, so pass it as the next `answers`
     answers: dict = field(default_factory=dict)
 
 
@@ -204,11 +206,14 @@ def plan_workflow(
     earlier = answers or {}
     box.rack_answers.update(earlier.get("racks", {}))
     box.selections.update(earlier.get("selections", {}))
+    box.places.update(earlier.get("places", {}))
     said = _said(
         box
     )  # the dialogs' answers, for the AI (the conversation keeps only the turns' text)
     prompt = f"{said}\n\n{request}" if said else request
-    cell = MCPToolset(mcp_url or MCP_URL)  # the cell's own tools, from the controller
+    controller_tools = MCPToolset(
+        mcp_url or MCP_URL
+    )  # the cell's own tools, from the controller
     agent = Agent(
         make_model(model, api_key, ollama_url),
         system_prompt=SYSTEM_PROMPT,
@@ -220,24 +225,25 @@ def plan_workflow(
                 [t["content"] for t in history or [] if t["role"] == "user"] + [request]
             ),
         ),
-        toolsets=[cell],
+        toolsets=[controller_tools],
         model_settings=SETTINGS,
+        retries=AgentRetries(
+            tools=1, output=2
+        ),  # tools: the default; output: room for the nudge below
     )
-    calls: list = []
 
-    async def run():
-        try:
-            await (
-                cell.__aenter__()
-            )  # connect first, so a missing controller is named as such
-        except Exception as exc:  # noqa: BLE001 - whatever the transport raises, the cause is the same
-            raise PlanningError(
-                f"no workcell controller answers at {mcp_url or MCP_URL} (start it with make ctl): {exc}"
-            ) from exc
-        try:
-            return await _loop()
-        finally:
-            await cell.__aexit__(None, None, None)
+    @agent.output_validator
+    def ask_now(reply: str) -> str:
+        """With a dialog at hand, a reply that only promises one is sent back: the dialog has to happen now."""
+        if ask_rack is not None and not box.ready and promises_a_dialog(reply):
+            raise ModelRetry(
+                "you said you would ask the person in a dialog: do it now, with ask_rack_setup or "
+                "ask_vial_selection (source, destination or transit wells), before you reply; your reply is only "
+                "for what no dialog can answer"
+            )
+        return reply
+
+    calls: list = []
 
     async def _loop():
         async with agent.iter(
@@ -253,6 +259,20 @@ def plan_workflow(
                         if on_tool_call:
                             on_tool_call(part.tool_name, args)
         return agent_run.result
+
+    async def run():
+        try:
+            await (
+                controller_tools.__aenter__()
+            )  # connect first, so a missing controller is named as such
+        except Exception as exc:  # noqa: BLE001 - whatever the transport raises, the cause is the same
+            raise PlanningError(
+                f"no workcell controller answers at {mcp_url or MCP_URL} (start it with make ctl): {exc}"
+            ) from exc
+        try:
+            return await _loop()
+        finally:
+            await controller_tools.__aexit__(None, None, None)
 
     try:
         result = asyncio.run(run())
@@ -287,7 +307,11 @@ def plan_workflow(
         tool_calls=calls,
         submissions=len(box.attempts),
         conversation=conversation,
-        answers={"racks": dict(box.rack_answers), "selections": dict(box.selections)},
+        answers={
+            "racks": dict(box.rack_answers),
+            "selections": dict(box.selections),
+            "places": dict(box.places),
+        },
     )
 
 
@@ -307,6 +331,14 @@ def _said(box: PlanBox) -> str:
     lines += [
         f"- in bay {bay}, work on the vials in {', '.join(wells) or 'none'} (a choice, not the rack's contents)"
         for bay, wells in sorted(box.selections.items())
+    ]
+    lines += [
+        (
+            f"- in bay {bay}, put the vials into {', '.join(wells)}, in this order (destination wells)"
+            if role == "destination"
+            else f"- in bay {bay}, vials may wait in {', '.join(wells)} (transit wells)"
+        )
+        for (role, bay), wells in sorted(box.places.items())
     ]
     if not lines:
         return ""
