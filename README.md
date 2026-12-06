@@ -3,6 +3,10 @@
 An AI agent that plans lab-automation workflows with custom tools, asks the human to clarify before it plans, and
 runs the approved plan on a simulated workcell.
 
+[![Watch the demo on YouTube](https://img.youtube.com/vi/zt8w7BbDiQU/maxresdefault.jpg)](https://youtu.be/zt8w7BbDiQU)
+
+▶ [Watch the demo on YouTube](https://youtu.be/zt8w7BbDiQU)
+
 You describe a job in plain words, such as "swap 5 vials of bay 3 with bay 2". The agent asks about whatever the
 request leaves open, in dialogs made for the job, and writes the plan as data. Plain code then checks the plan,
 and once you approve it, the cell runs it with no further model calls. The workcell is imaginary, designed from
