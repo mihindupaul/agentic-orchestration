@@ -12,11 +12,11 @@ expect: plan
 ## The deck
 
 - Bay 3: an sbs96 rack (96 positions), full.
-- Bay 8: an sbs96 rack (96 positions), empty.
+- Bay 8: an sbs96 rack fully empty
 
 ## The vials
 
-A1 to A6 of bay 3. Each ends in the same well of bay 8.
+A1 to A6 of bay 3. Each ends in the user selected wells of bay 8.
 
 ## The steps, in order
 
