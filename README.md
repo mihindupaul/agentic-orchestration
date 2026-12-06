@@ -36,13 +36,14 @@ Needs [Docker](https://docs.docker.com/get-docker/) (running), [uv](https://docs
 [Gemini API key](https://aistudio.google.com/apikey)).
 ```
 git clone https://github.com/mihindupaul/agentic-orchestration.git && cd agentic-orchestration
-make install                               # one .venv: simulator, controller, Orca, the agent and its window
 make sim-up sim-view                       # simulator + 3D view in your browser (first build: a few minutes)
 make ctl                                   # the controller (API :8700, MCP :8710); leave it running, then:
 make agent-ui                              # model and API key under ⚙, then pick an example and Run on the cell
 ```
 The window keeps the model and keys on your computer (Qt's settings, outside the repository); a key exported
-as `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` works too.
+as `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` works too. There is no install step: the first `make ctl` or
+`make agent-ui` has uv build the environment (`.venv`, Python 3.12, every extra, the versions in `uv.lock`);
+`uv sync --all-extras` does it up front.
 Between demo runs, `make sim-reset` puts the demo deck back (a rack of every format in bays 1-8) in
 under a second.
 More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) explains the agent;

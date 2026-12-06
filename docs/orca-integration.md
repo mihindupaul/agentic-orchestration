@@ -5,7 +5,7 @@ Verified against Orca 3.1.1 with cheshire-drivers 2.1.1 (Python 3.12). Orca is n
 ## Install
 Orca is the `orca` extra of this project (from GitHub at v3.1.1), installed with everything else in one environment:
 ```
-make install           # .venv: uv pip install -e ".[dev,simulator,controller,orca,agent,ui]"
+uv sync --all-extras   # .venv with everything, at the versions in uv.lock
 ```
 cheshire-drivers installs a fork of PyLabRobot under the name `pylabrobot`; the controller extra pins the same
 commit (see `docs/plr-drivers.md`), so the two never ask for different versions.

@@ -5,13 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agentic-orchestration"
 version = "0.1.0"
-description = "Imaginary sample-handling workcell for learning: hardware simulator, example controller and an Orca driver plug-in"
+description = "Plan-then-execute LLM agent for lab automation: grounded in the cell over MCP, it clarifies requests with the human through custom tools and emits a typed workflow spec that code validates; after human approval, Orca runs it deterministically, with no LLM in the loop, on a simulated workcell (SCARA arm, ROS 2)."
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = []
+
+[project.urls]
+Repository = "https://github.com/mihindupaul/agentic-orchestration"
+
+# Environment and lock file are uv's: `uv sync --all-extras` makes .venv with everything (Python from
+# .python-version), `uv run --all-extras <command>` runs in it, uv.lock pins every version. The extras below are
+# the project's parts; the dev group (tests, formatter) is installed by default.
+[dependency-groups]
+dev = ["pytest>=7", "ruff"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
 # the simulator (and its 3D view): small free, open-source libraries for the vials' codes, a Luhn check digit
 # (python-stdnum, LGPL) and the Code 128 barcode drawn on a vial's label (python-barcode, MIT)
 simulator = ["python-stdnum>=2", "python-barcode>=0.15"]

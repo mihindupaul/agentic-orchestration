@@ -153,11 +153,10 @@ built for this cell's job.
 ## Try it
 
 ```
-make install  # .venv with Orca, the agent and the window (PySide6)
 make sim-up   # or the VM: ros2/vm/deploy.sh
 make ctl      # the controller service (SIM_HOST=192.168.64.4 for the VM)
 
-make agent-ui # the window (or .venv/bin/python -m agent.ui); the model and your API key go under ⚙
+make agent-ui # the window (or uv run --all-extras python -m agent.ui); the model and your API key go under ⚙
 ```
 
 **The window** has two steps, one page each, with a step bar on top (**1 Describe › 2 Run**):
