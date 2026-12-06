@@ -107,6 +107,40 @@ def test_travel_clears_the_tallest_rack_and_the_carried_vial():
     with_racks({1: ("sbs6", 1)}, go)
 
 
+def test_a_bay_nobody_stated_is_travelled_over_as_if_it_held_the_tallest_rack():
+    """A plan that describes only the bays it uses (example 04: bay 7) while 50 mL tubes stand in bay 1: the
+    controller cannot see them, so a bay nobody stated counts as the tallest rack the cell knows and the arm
+    travels above the tubes. Once every bay is stated, travel comes down to what the deck holds."""
+
+    async def go(sim, ctl):
+        wc = ctl.cell
+        sim.admin(
+            {
+                "cmd": "load_rack",
+                "slot": 1,
+                "barcode": "R1",
+                "rack_type": "sbs6",
+                "count": 4,
+            }
+        )
+        assert (
+            1 not in wc.stated and wc.travel_z() == 115 + 25
+        )  # bay 1 never stated: the tallest rack
+        await ctl.run("pick", where="3 A1")
+        await ctl.run("place", where="3 C1")
+        await ctl.run("home")
+        assert not ctl.fault and not [
+            e for e in sim.world.events if e["event"] == "arm_error"
+        ]
+        for bay in (1, 4, 5, 6, 7, 8):
+            ctl.set_rack(
+                bay, None
+            )  # every bay stated: only bay 3's cryovials stand on the deck
+        assert wc.travel_z() == wc.deck.safe_z
+
+    with_racks({3: ("sbs96", 2)}, go)
+
+
 def test_a_vial_the_arm_cannot_carry_over_the_deck_is_refused():
     async def go(sim, ctl):
         ctl.cell.deck = copy.copy(ctl.cell.deck)

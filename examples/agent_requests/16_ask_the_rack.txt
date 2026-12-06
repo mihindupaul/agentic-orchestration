@@ -1,9 +1,0 @@
-# The rack dialog: the request says there are vials in bay 4 but not which rack or how many, so the AI asks
-# in a dialog (any request that does not describe its bays does, in the window) (rack type drop-down, a grid of wells to click, Select all / none / Invert). Needs the live deck
-# with a rack there: make sim-rack BAY=4 RACK=sbs24 COUNT=10 (Demo deck off). Answer with what is really on the
-# deck and the plan goes ahead; answer something else and the plan is refused with what differs.
-# expect: plan
-# Look for: an ask_rack_setup call for bay 4, the person's answer in the conversation, `racks` in Details
-# (bay 4: sbs24, 10 vials), every vial weighed and put back in its own well; no scan or heat (8 mL vials are
-# 16.6 mm, the heater takes up to 17 mm, so heating would also fit, but the request does not ask for it).
-Weigh the vials in bay 4 and put each one back where it was.

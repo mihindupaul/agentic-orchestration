@@ -1,8 +1,0 @@
-# Destinations from the person: the request swaps vials between two bays without saying where in bay 2 they go,
-# so the AI asks in the vial dialog (role destination): exactly 3 wells, picked in order, each shown next to its
-# vial. Needs the live deck (the demo deck after make sim-reset: bays 2 and 3 full 96-position racks).
-# expect: plan
-# Look for: an ask_vial_selection call for bay 2 with role destination and count 3 (and one back for bay 3 if the
-# request leaves that open too), the person's wells in the destination in the order picked, and a transit well
-# for each cycle, asked for in a dialog when the AI cannot name a free one.
-Swap the vials in A1, B1 and C1 of bay 3 with three vials of bay 2.
