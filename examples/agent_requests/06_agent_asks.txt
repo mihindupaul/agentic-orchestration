@@ -1,0 +1,8 @@
+# The agent asks: the request says nothing about the deck and leaves the destination open, so the question cards
+# open in the conversation, in order: what stands in bays 2 and 3 (one card, a tab each), which three wells of
+# bay 2 the vials go to (picked in order, each next to its vial), and where each swapped pair waits.
+# Run `make sim-reset` first, then answer with the demo deck: bays 2 and 3 full sbs96 racks, bay 8 an empty sbs96.
+# expect: plan
+# Look for: ask_rack_setup for bays 2 and 3, ask_vial_selection for bay 2 (destination, 3 wells), transit wells
+# asked for in a bay the plan does not use, and the answers in the plan.
+Swap the vials in A1, B1 and C1 of bay 3 with three vials of bay 2.

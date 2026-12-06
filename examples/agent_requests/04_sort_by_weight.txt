@@ -1,0 +1,9 @@
+# Mid-flight routing in everyday wording ("rack 7", "spots", "the light ones"): where each tube ends up depends on
+# what it weighs. On the demo deck B1, C1, D1 and E1 are over 1.7 g and move to column 8; A1 and F1 go back.
+# Run `make sim-reset` first.
+# expect: plan
+# Look for: racks: bay 7 sbs48 with 20 vials; one process, column 1 of bay 7, a weigh step, a route
+# "grams > 1.7 -> bay 7, column 8" and destination bay 7, same wells (back where they were).
+rack 7 is an sbs48 rack (48 positions, 2 mL tubes) with 20 tubes in it, filled column by column from A1. can you
+weigh the tubes in column 1 and move the ones heavier than 1.7 g over to column 8, same rows? the light ones just
+go back where they were

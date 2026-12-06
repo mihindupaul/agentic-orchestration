@@ -19,7 +19,10 @@ from __future__ import annotations
 from .deck import Deck, Target
 from .devices import Devices
 from .errors import GripperEmpty, InvalidRequest, OperationError, VialLost
-from .labware import RackType, VialType, rack_type
+from .labware import RACK_TYPES, RackType, VialType, rack_type
+
+# the top of the tallest rack the cell knows, with its vials: what a bay nobody has stated may hold
+TALLEST_RACK_TOP = max(max(r.rack_height, r.vial_top) for r in RACK_TYPES.values())
 
 
 def where_words(where) -> list:
@@ -51,6 +54,9 @@ class Workcell:
         # it starts as the deck declares and changes only through `set_rack`: the person running a plan says what
         # stands where (the deck cannot see its vials), and a deck that differs shows when the arm gets there. `held` is the vial in the gripper, `in_station` what was set down in each station.
         self.racks: dict = {n: b.rack for n, b in deck.bays.items()}
+        # The bays whose rack someone has stated (set_rack). The others keep the deck's declared rack for their
+        # addresses, but nobody has said what stands there, so travel clears the tallest rack the cell knows.
+        self.stated: set = set()
         self.held: VialType | None = None
         self.in_station: dict = {}
 
@@ -75,13 +81,18 @@ class Workcell:
         self.racks[bay] = (
             rack if rack is None or isinstance(rack, RackType) else rack_type(rack)
         )
+        self.stated.add(bay)
 
     def tallest_top(self) -> float:
         """The top of the tallest thing that may stand on the deck: every rack with its vials (whether or not a
-        well is filled), and the vials set down in the stations."""
+        well is filled), and the vials set down in the stations. A bay nobody has stated may hold any rack the
+        cell knows (the deck cannot see), so it counts as the tallest of them: a plan that leaves out a bay of
+        tall tubes makes the arm travel higher, not hit them."""
         tops = [0.0]
-        for rack in self.racks.values():
-            if rack is not None:
+        for bay, rack in self.racks.items():
+            if bay not in self.stated:
+                tops.append(TALLEST_RACK_TOP)
+            elif rack is not None:
                 tops.append(max(rack.rack_height, rack.vial_top))
         tops += [v.length for v in self.in_station.values()]
         return max(tops)

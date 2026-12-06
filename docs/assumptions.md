@@ -29,7 +29,9 @@ instrument. Everything below is invented for the simulator, or follows a public 
   tallest thing on the deck plus 25 mm. The quill reaches 300 mm, so a 50 mL tube can be carried over another.
   Station wells are recessed 15 mm and take vials up to 17 mm wide (code reader, heater) or 30 mm (balance pan);
   a wider vial strikes the rim 10 mm above the deck. The controller repeats these numbers (`labware.py`, the cell's
-  `deck.py`) and plans travel more cautiously than the simulator checks: it assumes every rack is full.
+  `deck.py`) and plans travel more cautiously than the simulator checks: it assumes every rack is full, and a bay
+  nobody has stated (`set_rack`) may hold the tallest rack it knows (50 mL tubes, 115 mm), so a plan that describes
+  only the bays it uses still travels above tall tubes standing elsewhere.
 - Arm links (2 x 330 mm), joint limits (J1 +/-135 deg, J2 +/-155 deg), heights, timings: invented so that every bay and
   well is reachable from the base, along every straight path between them.
 - Arm command syntax follows DOBOT's public TCP/IP guide. Only the six-axis V4 version was checked; the guide for the

@@ -186,9 +186,10 @@ Clearing a key field forgets that key. Without a saved key the window uses the p
 where to put it. The pill next to the gear shows every few seconds whether the controller answers: green
 connected, amber with a fault latched, red not connected, grey demo deck.
 
-**Example requests** live as text files in [`examples/agent_requests/`](../../examples/agent_requests/):
-**pick from this list** in the window sends one. Each says whether a plan should come back (`# expect: plan` or
-`# expect: no plan`). Edit them or add your own.
+**Example requests** live in [`examples/agent_requests/`](../../examples/agent_requests/), one per feature:
+**pick from this list** in the window sends one. A request is a paragraph (`.txt`) or a structured document
+(`.md`: headings, a table of the deck, numbered steps), shown formatted in the conversation. Each says whether a
+plan should come back (`expect: plan` or `expect: no plan`). Edit them or add your own.
 
 Planning calls the API and costs a little; running a plan does not. The tests (`tests/agent/`) replace the API
 with a stand-in and cost nothing.

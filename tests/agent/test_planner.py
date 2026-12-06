@@ -500,14 +500,15 @@ def test_every_example_request_file_is_well_formed():
     from agent.examples import all_examples, find
 
     examples = all_examples()
-    assert len(examples) >= 10 and len({e.name for e in examples}) == len(examples)
+    assert len(examples) >= 5 and len({e.name for e in examples}) == len(examples)
     assert any(e.expect_plan for e in examples) and any(
         not e.expect_plan for e in examples
     )
-    assert all(
-        e.request and "#" not in e.request for e in examples
-    )  # notes are never sent
-    assert find("3").name == find("03_rules").name == "03_rules_weight_and_code"
+    assert any(e.markdown for e in examples) and any(not e.markdown for e in examples)
+    for e in examples:  # notes are never sent
+        assert e.request and not any(n and n in e.request for n in e.notes.splitlines())
+        assert e.markdown or "#" not in e.request
+    assert find("3").name == find("03_rules").name == "03_rules_per_vial"
 
 
 def test_an_example_file_needs_an_expect_line(tmp_path):
@@ -516,6 +517,21 @@ def test_an_example_file_needs_an_expect_line(tmp_path):
     (tmp_path / "x.txt").write_text("# a note\nScan row A of bay 3.\n")
     with pytest.raises(ValueError, match="expect"):
         find(str(tmp_path / "x.txt"))
+    (tmp_path / "y.md").write_text("---\na note\n---\n# Scan\n\nRow A of bay 3.\n")
+    with pytest.raises(ValueError, match="expect"):
+        find(str(tmp_path / "y.md"))
+
+
+def test_a_markdown_example_is_sent_as_written(tmp_path):
+    """A document request keeps its headings and lines; its front matter (notes, expect) is not sent."""
+    from agent.examples import find
+
+    (tmp_path / "z.md").write_text(
+        "---\nfor people only\nexpect: plan\n---\n# Scan\n\n- Bay 3: a full 96-position rack.\n"
+    )
+    e = find(str(tmp_path / "z.md"))
+    assert e.markdown and e.expect_plan and e.notes == "for people only"
+    assert e.request == "# Scan\n\n- Bay 3: a full 96-position rack."
 
 
 def test_an_answer_continues_the_conversation():

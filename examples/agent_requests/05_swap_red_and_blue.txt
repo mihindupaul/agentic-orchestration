@@ -1,0 +1,8 @@
+# A swap between two full racks: each pair of vials forms a cycle, so one vial of each waits in a transit well
+# the person named. Red and blue caps trade places on the simulator.
+# Run `make sim-reset` first.
+# expect: plan
+# Look for: racks: bays 2, 3 and 8 sbs96; two processes (A1-A6 of bay 2 -> bay 3 and A1-A6 of bay 3 -> bay 2) and 6 transit wells in bay 8,
+# named in the summary.
+Bays 2 and 3 each hold a full sbs96 rack (96 positions), red caps in bay 2 and blue in bay 3, and bay 8 is an
+empty sbs96 rack you can use for waiting. Swap A1 to A6 of bay 2 with A1 to A6 of bay 3.

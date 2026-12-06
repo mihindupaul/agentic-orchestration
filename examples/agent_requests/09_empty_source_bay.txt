@@ -1,6 +1,0 @@
-# A bay nobody described: the cell cannot see its racks, so the AI asks what stands in bay 5 (the rack dialog, in
-# the window) before it plans. Answer with a rack type and its vials and it plans; close the dialog and it asks in
-# its reply instead.
-# expect: no plan
-# Look for: one ask_rack_setup call for bays 5 and 8 (one dialog, a tab each), no guessing at the rack.
-Scan and weigh row A of bay 5 and put the vials in bay 8.
