@@ -16,8 +16,8 @@
   to real hardware. Real devices speaking the same protocols would only need a different IP address.
 - The ROS2 side owns everything visual. RViz is the simulator's window; the Mac-side story (orchestration) does not
   depend on it.
-- The simulator needs only the standard library and its small `simulator` extra (`pip install -e ".[simulator]"`)
-  and runs headless anywhere (`python -m simulator`). Tests on the Mac
+- The simulator needs only the standard library and its small `simulator` extra (`uv sync --extra simulator`)
+  and runs headless anywhere (`uv run --extra simulator python -m simulator`). Tests on the Mac
   start it in-process; that is test scaffolding, not a runtime dependency.
 
 ## Container (default)

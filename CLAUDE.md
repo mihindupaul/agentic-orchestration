@@ -31,11 +31,16 @@ pick place scan weigh tare heat temperature heater_off`); `set_rack(bay, rack_ty
 until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well -> `GripperEmpty` (not a fault).
 
 ## Commands
-- `make install` creates `.venv` (uv, Python 3.12) with everything: simulator, controller, Orca, the agent and
-  its window (`uv pip install -e ".[dev,simulator,controller,orca,agent,ui]"`).
-- `make test` runs pytest with `.venv`; tests that need Orca, the SDK or PySide6 skip when those are missing.
-- One test: `python -m pytest tests/controller/test_controller.py::test_arm_fault_latches_until_cleared -q`
-  (`pythonpath = ["src"]` is set in `pyproject.toml`).
+- uv owns the environment: `pyproject.toml` declares it (the extras `simulator controller orca agent ui` are the
+  project's parts, the `dev` group holds pytest and ruff), `uv.lock` pins every version (committed),
+  `.python-version` picks Python 3.12. No install step and no `pip`: `uv run --all-extras <cmd>` syncs `.venv`
+  and runs in it (the Makefile's targets do this); `uv sync --all-extras` syncs up front. Add or change a
+  dependency with `uv add` (`--optional <extra>` or `--group dev`), never by hand-editing versions, and commit
+  `uv.lock` with it; `uv lock --upgrade-package <name>` moves one package.
+- `make test` (`uv run --all-extras python -m pytest -q`); tests that need Orca, the SDK or PySide6 skip when
+  those are missing. One test: `uv run --all-extras python -m pytest
+  tests/controller/test_controller.py::test_arm_fault_latches_until_cleared -q` (`pythonpath = ["src"]` is set in
+  `pyproject.toml`).
 - Simulator: `make sim-up` (container + RViz) or `make sim` (headless); `make sim-reset` restores the demo deck
   (a rack of every format: `DEMO_DECK` in `simulator/simulator.py`) without a restart. `make sim-rack BAY=4 RACK=sbs24 COUNT=10` puts a rack in a bay. `SIM_HOST=<address>` points the targets at
   another simulator (a VM).
@@ -46,7 +51,7 @@ until `clear_fault`; a bad op/address/args -> `InvalidRequest`; an empty well ->
   the window under ⚙ and kept with Qt's `QSettings` (outside the repo); exported `ANTHROPIC_API_KEY` /
   `GEMINI_API_KEY` are the fallback. Tests give the window a `QSettings` file of their own.
 - After changing Python code, run `ruff format` with its default settings on the files you changed, not the
-  whole tree (`ruff format <files>`). No linter is configured.
+  whole tree (`uv run ruff format <files>`). No linter is configured.
 
 ## Testing pattern
 Tests run the real stack in-process, no mocks: `Simulator(timing=Timing(time_scale=5000)).start(ports=FREE)`

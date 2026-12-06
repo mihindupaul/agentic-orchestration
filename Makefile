@@ -8,16 +8,14 @@ CTL_PORT ?= 8700
 # the controller's MCP endpoint, where the planning agent learns the cell (make ctl serves it too)
 MCP_PORT ?= 8710
 UV ?= uv
-# the Python that runs the project: .venv (everything, from make install) if present, else python3
-RUN_PY ?= $(firstword $(wildcard .venv/bin/python) python3)
+# run project commands in uv's environment (.venv, Python from .python-version) with every extra; uv run syncs it
+# from uv.lock first, so there is no separate install step
+UV_RUN ?= $(UV) run --all-extras
 
-.PHONY: install test sim-up sim-view sim-down sim-logs sim-record sim ctl cli agent-ui \
+.PHONY: test sim-up sim-view sim-down sim-logs sim-record sim ctl cli agent-ui \
         sim-reset sim-rack
-install:        # one environment with everything: simulator, controller, Orca, the agent and its window
-	test -x .venv/bin/python || $(UV) venv --python 3.12 .venv
-	$(UV) pip install --python .venv/bin/python -e ".[dev,simulator,controller,orca,agent,ui]"
 test:
-	$(RUN_PY) -m pytest -q
+	$(UV_RUN) python -m pytest -q
 sim-up:         # simulator + RViz in a container (needs Docker: OrbStack or Docker Desktop)
 	$(COMPOSE) up -d --build
 	@echo "view: $(VIEW_URL)"
@@ -34,7 +32,7 @@ sim-reset:      # fresh demo deck in a running simulator (container or VM: SIM_H
 	  && echo "simulator reset: the demo deck (a rack of every format in bays 1-8), heater off, arm home" \
 	  || { echo "no simulator answered on $(SIM_HOST):9000"; exit 1; }
 	@if nc -z 127.0.0.1 $(CTL_PORT) 2>/dev/null; then \
-	  $(RUN_PY) -m controller --api-port $(CTL_PORT) do clear_fault >/dev/null && echo "controller on :$(CTL_PORT) ready"; \
+	  $(UV_RUN) python -m controller --api-port $(CTL_PORT) do clear_fault >/dev/null && echo "controller on :$(CTL_PORT) ready"; \
 	fi
 sim-rack:       # put a rack in a bay of a running simulator: make sim-rack BAY=4 RACK=sbs24 COUNT=10 (no COUNT: full; RACK=none: take it out)
 	@test -n "$(BAY)" || { echo "usage: make sim-rack BAY=<1-8> [RACK=sbs96|sbs54|sbs48|sbs24|sbs12|sbs6|none] [COUNT=<vials>]"; exit 2; }
@@ -46,11 +44,11 @@ sim-rack:       # put a rack in a bay of a running simulator: make sim-rack BAY=
 	fi; \
 	printf '%s\n' "$$req" | nc -w 3 $(SIM_HOST) 9000
 sim:            # no container, no view: the simulator alone on this machine, 20x faster than real time
-	$(RUN_PY) -m simulator --time-scale 20 --demo-racks
+	$(UV_RUN) python -m simulator --time-scale 20 --demo-racks
 comma := ,
 ctl:            # controller service: JSON API on :$(CTL_PORT) (e.g. python -m controller do pick 3 A1), MCP on :$(MCP_PORT)
-	$(RUN_PY) -m controller --sim-host $(SIM_HOST) --api-port $(CTL_PORT) --mcp-port $(MCP_PORT) serve
+	$(UV_RUN) python -m controller --sim-host $(SIM_HOST) --api-port $(CTL_PORT) --mcp-port $(MCP_PORT) serve
 cli:            # the interactive workcell shell, straight to the devices (stop make ctl first): help lists the commands
-	$(RUN_PY) -m controller.cli --host $(SIM_HOST)
+	$(UV_RUN) python -m controller.cli --host $(SIM_HOST)
 agent-ui:       # the planning agent's window (needs the controller running: make ctl); CTL_PORT=8701 for another port
-	CONTROLLER_PORT=$(CTL_PORT) CONTROLLER_MCP_PORT=$(MCP_PORT) $(RUN_PY) -m agent.ui
+	CONTROLLER_PORT=$(CTL_PORT) CONTROLLER_MCP_PORT=$(MCP_PORT) $(UV_RUN) python -m agent.ui

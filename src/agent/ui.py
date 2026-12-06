@@ -1,6 +1,6 @@
 """The agent's window: plan with the AI in a chat, run the plan on the cell, watch it, stop it.
 
-    .venv/bin/python -m agent.ui
+    uv run --all-extras python -m agent.ui      (or make agent-ui)
 
 Two steps, one page each, with a step bar on top:
 
