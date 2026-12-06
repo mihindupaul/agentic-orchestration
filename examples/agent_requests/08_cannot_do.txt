@@ -1,0 +1,7 @@
+# What the cell cannot do: it has no shaker, and a rule tests one vial's own values, so it cannot compare a vial
+# with the row's average.
+# expect: no plan
+# Look for: says the cell cannot shake and a rule cannot use the average, offers the nearest plan (weigh, then
+# heat the vials over a fixed weight), no spec.
+Bay 3 holds a full sbs96 rack (96 positions) and bay 8 an empty sbs96 rack. Shake the vials in row C of bay 3,
+then heat to 60 C only the ones heavier than the row's average, and put them in bay 8.

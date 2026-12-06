@@ -1,0 +1,5 @@
+# The cell describes itself: the agent carries no description of the cell and reads it from the controller's MCP
+# endpoint (describe_configuration). A good opener: what the cell is before anything moves.
+# expect: no plan
+# Look for: Cell, Deck, Devices and Operations sections, exactly as the controller declares them; no spec.
+Describe the workcell and how it is configured.

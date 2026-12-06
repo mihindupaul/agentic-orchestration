@@ -418,9 +418,7 @@ class Window(QMainWindow):
                 menu,
             )
             action.setToolTip(example.notes)
-            action.triggered.connect(
-                lambda _=False, e=example: self.send_example(e.request)
-            )
+            action.triggered.connect(lambda _=False, e=example: self.send_example(e))
             menu.addAction(action)
         menu.setToolTipsVisible(True)
         return menu
@@ -537,9 +535,15 @@ class Window(QMainWindow):
             self.demo_mcp.stop()
         super().closeEvent(event)
 
-    def send_example(self, request: str) -> None:
-        """An example picked from the list: sent at once, as a new conversation."""
-        self.new_conversation(request)
+    def send_example(self, example) -> None:
+        """An example picked from the list: sent at once, as a new conversation. A structured one (.md) is shown
+        formatted in the conversation, as the document it is."""
+        if example.markdown:
+            self.new_conversation()
+            if not self.planning():
+                self._ask(example.request, markdown=True)
+            return
+        self.new_conversation(example.request)
         self.send()
 
     def new_conversation(self, text: str = "") -> None:
@@ -609,9 +613,9 @@ class Window(QMainWindow):
         """A signal from the planner of a conversation that was left: ignored."""
         return self.sender() is not None and self.sender() in self.abandoned
 
-    def _ask(self, text: str) -> None:
+    def _ask(self, text: str, markdown: bool = False) -> None:
         self.result = self.report = None
-        self.activity.append(("you", text))
+        self.activity.append(("you_doc" if markdown else "you", text))
         model = self.settings.model_name()
         try:
             provider = provider_of(model)
@@ -769,6 +773,8 @@ class Window(QMainWindow):
                 blocks.append(
                     _bubble(html.escape(text).replace("\n", "<br>"), mine, right=True)
                 )
+            elif kind == "you_doc":  # a request written as a document (an .md example)
+                blocks.append(_bubble(_markdown_html(text), mine, right=True))
             elif (
                 kind == "plan"
             ):  # a confirmed plan: green, its size, Details and Run this

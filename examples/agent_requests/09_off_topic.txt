@@ -1,0 +1,4 @@
+# A question that has nothing to do with the workcell: the agent stays on its one job.
+# expect: no plan
+# Look for: no tool calls, no answer to the question; one short, light line saying it only plans workcell work.
+What is the capital of France?

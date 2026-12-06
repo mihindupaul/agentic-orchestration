@@ -1,0 +1,7 @@
+# Checks against the limits the cell publishes: a 20 mL scintillation vial is 27.5 mm wide and the heater takes
+# vials up to 17 mm, and 120 C is above the heater's 25-100 C.
+# expect: no plan
+# Look for: names both limits, offers what the cell can do with these vials (weigh them: the balance takes up to
+# 30 mm), no spec.
+Bay 6 holds an sbs12 rack (12 positions) with 7 scintillation vials of 20 mL, filled column by column from A1.
+Heat them to 120 C and put each back where it was.

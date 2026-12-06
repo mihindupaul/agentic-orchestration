@@ -35,7 +35,20 @@ def window(tmp_path_factory):
     store.setValue(
         "anthropic_api_key", "sk-ant-test"
     )  # a stand-in: the planner never calls the API here
+    # a controller port nothing listens on: a controller running on this machine (make ctl, a container on
+    # :8700) must not answer the window's connection check and write into its feed mid-test
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free = str(s.getsockname()[1])
+    before = os.environ.get("CONTROLLER_PORT")
+    os.environ["CONTROLLER_PORT"] = free
     w = Window(store)
+    if before is None:
+        os.environ.pop("CONTROLLER_PORT")
+    else:
+        os.environ["CONTROLLER_PORT"] = before
     yield w, app
     logging.getLogger("orca").removeHandler(w.log_feed)
 
@@ -65,14 +78,12 @@ def _settle(w, app):
 def test_picking_an_example_sends_it_as_a_new_conversation(window):
     w, app = window
     actions = w.load_button.menu().actions()
-    assert len(actions) >= 10
+    assert len(actions) >= 5
     w.new_conversation()
     w.activity = [("you", "an older request")]
     actions[0].trigger()
     _settle(w, app)
-    assert w.activity[0][0] == "you" and w.activity[0][1].startswith(
-        "Heat the first four vials of column 6"
-    )
+    assert w.activity[0] == ("you", "Describe the workcell and how it is configured.")
     assert (
         len(w.activity) == 1 and w.message.toPlainText() == ""
     )  # sent, the old one gone
@@ -119,7 +130,7 @@ def test_an_example_picked_while_the_ai_plans_drops_the_old_conversation(
     assert (
         w.plans == [] and "the old request" not in w.reply.toPlainText()
     )  # the old answer is dropped
-    assert w.reply.toPlainText().strip().startswith("Heat the first four vials")
+    assert w.reply.toPlainText().strip().startswith("Describe the workcell")
 
 
 def test_a_confirmed_plan_shows_its_size_and_deck_check_and_its_structure_in_details(
@@ -304,14 +315,22 @@ def test_picking_an_example_clears_the_previous_plan_and_run(window):
     w.table.setRowCount(3)
     w.run_button.setEnabled(True)
     w.conversation = [{"role": "user", "content": "old"}]
-    w.load_button.menu().actions()[1].trigger()
+    w.load_button.menu().actions()[
+        1
+    ].trigger()  # 02_three_jobs_at_once.md: a request written as a document
     _settle(w, app)
+    assert w.activity[0][0] == "you_doc" and w.activity[0][1].startswith(
+        "# Three jobs at once"
+    )
     text = w.reply.toPlainText()
     assert (
-        "Heat the first four vials of column 6" in text
-        and "column 12" in text
+        "Three jobs at once" in text
+        and "Draw a diagonal" in text
         and "old conversation" not in text
     )
+    assert (
+        "##" not in text and "**" not in text
+    )  # shown formatted, not as Markdown source
     assert (
         not w.feed.toPlainText()
         and w.table.rowCount() == 0
@@ -678,7 +697,7 @@ def test_the_conversation_shows_requests_tool_calls_and_replies_in_order(
     order = [
         text.index(s)
         for s in (
-            "Heat the first four",
+            "Describe the workcell",
             "AI calls describe_cell({})",
             'AI calls rack_inventory({"bay": 3})',
             "Planned.",
