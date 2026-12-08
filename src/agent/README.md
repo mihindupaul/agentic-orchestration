@@ -30,6 +30,7 @@ Built step by step:
 | `planner/agent_loop.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
 | `planner/validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `ui.py` | the window (PySide6) |
+| `chat_view.py` | how the window shows the conversation: your messages and the AI's replies as chat bubbles, tool calls and failures as lines, a confirmed plan green with Details and Run this |
 | `plan_view.py` | how the window shows a plan: its structure (Details), the job size and the deck check |
 | `settings_dialog.py` | the window's settings behind ⚙ (model, API keys, controller, demo deck) and the controller check for the status pill |
 | `workers.py` | the window's background threads: a planning turn, building Orca's driver layer, running a plan |

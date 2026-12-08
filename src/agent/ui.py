@@ -19,20 +19,19 @@ Two steps, one page each, with a step bar on top:
 
 Planning and running each happen in a QThread of their own (workers.py), so the window stays responsive: the
 planner waits on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt
-signals. The window's other parts have files of their own: the rack panels (rack_panels.py), the plan's Details
-and job summary (plan_view.py), and the settings and connection check (settings_dialog.py).
+signals. The window's other parts have files of their own: the conversation's HTML (chat_view.py), the rack panels
+(rack_panels.py), the plan's Details and job summary (plan_view.py), and the settings and connection check
+(settings_dialog.py).
 """
 
 from __future__ import annotations
 
-import html
-import re
 import logging
 import sys
 import time
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
+from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -53,8 +52,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .chat_view import conversation_html
 from .examples import all_examples
-from .plan_view import PlanDetails, job_html
+from .plan_view import PlanDetails
 from .rack_panels import QuestionPanel, RackSetupPanel, VialSelectionPanel, short_wells
 from .settings_dialog import ConnectionCheck, SettingsDialog
 from .workers import LayerWorker, PlanWorker, RunWorker
@@ -742,61 +742,15 @@ class Window(QMainWindow):
     def _show_conversation(self, planning: bool = False) -> None:
         """Everything so far, in order, newest last, as a chat: your messages on the right, the AI's replies on the
         left, its tool calls as small grey lines between them. `planning`: the AI is still working."""
-        palette = self.reply.palette()
-        base, accent = palette.color(QPalette.Base), palette.color(QPalette.Highlight)
-        mine = _mix(base, accent, 0.25).name()  # a light (or dark) tint of the accent
-        theirs = palette.color(QPalette.AlternateBase).name()
-        confirmed = _mix(
-            base, QColor("#2e7d32"), 0.25
-        ).name()  # a plan marked ready: the pill's green, light
-        blocks, plans = [], 0
-        runnable = (
-            not self.demo_deck.isChecked()
-        )  # a demo-deck plan can be reviewed, not run
-        for kind, text in self.activity:
-            if kind == "you":
-                blocks.append(
-                    _bubble(html.escape(text).replace("\n", "<br>"), mine, right=True)
-                )
-            elif kind == "you_doc":  # a request written as a document (an .md example)
-                blocks.append(_bubble(_markdown_html(text), mine, right=True))
-            elif (
-                kind == "plan"
-            ):  # a confirmed plan: green, its size, Details and Run this
-                result = self.plans[plans]
-                run = (
-                    (
-                        f'&nbsp;&nbsp; <a href="run:{plans}" style="color: white; background-color: #2e7d32; '
-                        f'text-decoration: none; font-weight: 600">&nbsp; Run this ▶ &nbsp;</a>'
-                    )
-                    if runnable
-                    else ""
-                )
-                links = (
-                    f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
-                )
-                job = f'<p style="font-size: small">{job_html(result.spec, result.report)}</p>'
-                blocks.append(
-                    _bubble(_markdown_html(text) + job + links, confirmed, right=False)
-                )
-                plans += 1
-            elif kind == "ai":
-                blocks.append(_bubble(_markdown_html(text), theirs, right=False))
-            elif kind == "tool":
-                blocks.append(
-                    f'<p style="color: gray; font-size: small; margin: 2px 10px">AI calls '
-                    f"<code>{html.escape(text)}</code></p>"
-                )
-            else:
-                blocks.append(
-                    f'<p style="color: #c62828; margin: 6px 10px"><b>Planning failed:</b> '
-                    f"{html.escape(text)}</p>"
-                )
-        if planning:
-            blocks.append(
-                '<p style="color: gray; margin: 6px 10px"><i>AI is planning ...</i></p>'
+        self.reply.setHtml(
+            conversation_html(
+                self.activity,
+                self.plans,
+                self.reply.palette(),
+                runnable=not self.demo_deck.isChecked(),  # a demo-deck plan can be reviewed, not run
+                planning=planning,
             )
-        self.reply.setHtml("".join(blocks))
+        )
         self.message.setPlaceholderText(
             "" if self.activity else FIRST_MESSAGE_HINT
         )  # the hint only before it starts
@@ -974,33 +928,6 @@ class Window(QMainWindow):
         self.run_button.setText(
             "Run again" if outcome == "completed" else "Run on the cell"
         )
-
-
-# A well button: light and quiet when empty, a strong green with bold white text when it holds a vial, the same in
-# light and dark mode so a filled well is never mistaken for an empty one.
-def _mix(a: QColor, b: QColor, share: float) -> QColor:
-    return QColor(
-        *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))
-    )
-
-
-def _markdown_html(text: str) -> str:
-    """The AI's Markdown as an HTML fragment (Qt's own Markdown reader), to sit inside a chat bubble."""
-    doc = QTextDocument()
-    doc.setMarkdown(text)
-    body = re.search(r"<body[^>]*>(.*)</body>", doc.toHtml(), re.S)
-    return body.group(1) if body else html.escape(text)
-
-
-def _bubble(inner: str, colour: str, right: bool) -> str:
-    """One chat message: a full-width row with the message in a coloured cell, pushed to the right (yours) or
-    left (the AI's) by an empty cell."""
-    cell = f'<td bgcolor="{colour}" style="padding: 8px">{inner}</td>'
-    gap = '<td width="18%"></td>'
-    return (
-        f'<table width="100%" cellspacing="6" cellpadding="8"><tr>{gap + cell if right else cell + gap}'
-        f"</tr></table>"
-    )
 
 
 def _num(value, digits: int) -> str:

@@ -761,7 +761,7 @@ def test_a_confirmed_plan_shows_green_in_the_conversation(window):
     assert [kind for kind, _ in w.activity] == ["ai", "plan"]
     html = w.reply.toHtml()
     from PySide6.QtGui import QColor
-    from agent.ui import _mix
+    from agent.chat_view import _mix
 
     green = _mix(w.reply.palette().base().color(), QColor("#2e7d32"), 0.25).name()
     assert green in html
