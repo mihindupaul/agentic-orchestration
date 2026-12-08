@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
-from .planner import (
+from .planner.agent_loop import (
     KEY_ENV,
     MODEL,
     MODELS,

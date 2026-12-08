@@ -52,7 +52,7 @@ from pydantic_ai import (
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import Model
 
-from .inventory import Inventory
+from ..inventory import Inventory
 from .spec import WorkflowSpec
 from .tools import PlanBox, make_tools, promises_a_dialog
 from .validator import Report
@@ -89,7 +89,7 @@ MCP_URL = os.environ.get("CONTROLLER_MCP_URL", "http://127.0.0.1:8710/mcp/")
 SETTINGS = ModelSettings(max_tokens=16000, thinking="high")
 
 SYSTEM_PROMPT = (
-    resources.files("agent").joinpath("prompts/system_prompt.md").read_text()
+    resources.files("agent.planner").joinpath("prompts/system_prompt.md").read_text()
 )
 
 

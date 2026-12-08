@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from .rack_dialogs import short_wells
-from .spec import Heat, WorkflowSpec
-from .validator import Report
+from .planner.spec import Heat, WorkflowSpec
+from .planner.validator import Report
 
 
 class PlanDetails(QDialog):

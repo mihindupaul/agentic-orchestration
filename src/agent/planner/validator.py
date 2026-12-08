@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from controller.capabilities import Capabilities
 from controller.errors import InvalidRequest
 
-from .inventory import Inventory
+from ..inventory import Inventory
 from .spec import DERIVED, Condition, WorkflowSpec
 
 Place = tuple  # (bay, well)

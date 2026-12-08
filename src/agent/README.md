@@ -22,19 +22,20 @@ Built step by step:
 
 | File | What it does |
 |---|---|
-| `spec.py` | the `WorkflowSpec`: the only shape a plan can take (processes, steps from a fixed menu, rules) |
+| `planner/` | everything that makes and checks a plan, without Qt: the spec, the agent loop, its tools, the validator |
+| `planner/spec.py` | the `WorkflowSpec`: the only shape a plan can take (processes, steps from a fixed menu, rules) |
 | `inventory.py` | where the deck state comes from: the live controller, or a fixed demo deck |
-| `tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready`, `ask_rack_setup` (asks the person what stands in some bays, all in one window dialog with a tab per bay), `ask_vial_selection` (lets the person pick, in the same grid, which vials to work on, where they go, or where they wait during a swap) (the cell's, `describe_cell` and `describe_configuration`, come from the controller over MCP; what stands on the deck comes from the person) |
-| `planner.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
-| `validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
-| `compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
+| `planner/tools.py` | the agent's own tools: `submit_workflow`, `mark_plan_ready`, `ask_rack_setup` (asks the person what stands in some bays, all in one window dialog with a tab per bay), `ask_vial_selection` (lets the person pick, in the same grid, which vials to work on, where they go, or where they wait during a swap) (the cell's, `describe_cell` and `describe_configuration`, come from the controller over MCP; what stands on the deck comes from the person) |
+| `planner/prompts/system_prompt.md` | the system prompt |
+| `planner/agent_loop.py` | the model call (Pydantic AI: Claude or Gemini), the checks on its result, the conversation |
+| `planner/validator.py` | the spec against the cell's capability model (bays, wells of the racks in them, operations, parameter limits, measured values) and the deck: racks present, vials there, destination wells free or emptied, no sharing, transit wells for swaps |
 | `ui.py` | the window (PySide6) |
 | `plan_view.py` | how the window shows a plan: its structure (Details), the job size and the deck check |
 | `settings_dialog.py` | the window's settings behind ⚙ (model, API keys, controller, demo deck) and the controller check for the status pill |
 | `workers.py` | the window's background threads: a planning turn, building Orca's driver layer, running a plan |
 | `rack_dialogs.py` | the window's rack dialogs: one for what stands in the bays (a tab per bay), one to pick wells (which vials, where they go, where they wait) |
+| `scheduler/compiler.py` | spec -> Orca topology and workflow, one thread per vial; evaluates the rules; runs it |
 | `scheduler/` | Orca's driver plug-in for the workcell (`cell.py`, `core.py`) and Orca embedded in this process (`embedded.py`: no daemon, no orca-client); see [`docs/orca-integration.md`](../../docs/orca-integration.md) |
-| `prompts/system_prompt.md` | the system prompt |
 | `examples.py` | loads the example requests in [`examples/agent_requests/`](../../examples/agent_requests/) |
 
 ## How an agent like this works
@@ -45,19 +46,19 @@ in our code.
 
 **Three things shape what the AI does**, and all three are sent with every request:
 
-- the **system prompt** (`prompts/system_prompt.md`): the job, how to write a spec, how to plan, and when *not*
+- the **system prompt** (`planner/prompts/system_prompt.md`): the job, how to write a spec, how to plan, and when *not*
   to submit. It describes the job and the reasons, not a script of every case, and nothing about this cell.
 - the **tools**: each one is a name, a description and an input schema. The AI chooses a tool by its
   description, so the description says what the tool is for and when to use it. What the AI needs to know comes
   from the cell itself: the controller's MCP endpoint publishes `describe_cell` (and
   `describe_configuration`, the whole configuration, which the AI reports when asked to describe the
   workcell), and
-  Pydantic AI's MCP client (`MCPToolset`) offers them to the AI next to the agent's own tools (`tools.py`): how
+  Pydantic AI's MCP client (`MCPToolset`) offers them to the AI next to the agent's own tools (`planner/tools.py`): how
   it hands in its result (`submit_workflow`) and how it says the result is final (`mark_plan_ready`). With the
   demo deck, the window serves the same MCP endpoint itself, over a fixed deck.
 - the **request**: the person's words, as the first user message.
 
-**Pydantic AI runs the agent loop** (`Agent.iter` in `planner.py`): send the request, run the tools the AI asks
+**Pydantic AI runs the agent loop** (`Agent.iter` in `planner/agent_loop.py`): send the request, run the tools the AI asks
 for, send the results back, repeat until it answers without a tool call. The same loop, tools and message format
 work for every provider, so switching between Claude and Gemini is a setting, not a code change. The person's
 words and the AI's replies are kept as plain text, so a conversation can even carry on with another model.
@@ -95,7 +96,7 @@ used by nothing else in the plan) and lists them in the spec; the validator chec
 cycle, and that vial parks there (`orca.park`) before its steps. Without enough transit wells the spec comes back
 to the AI with the cycles named.
 
-**The compiler is plain code** (`compiler.py`): the spec's bays and wells become the Orca topology, each vial a
+**The compiler is plain code** (`scheduler/compiler.py`): the spec's bays and wells become the Orca topology, each vial a
 thread from its source well to its destination well, each step an action at its instrument. A heat step waits
 for the heater's own completion (stable at the target), then holds. The heater stays at the last target between
 vials (it does not cool back down) and is switched off when the run ends.
@@ -113,7 +114,7 @@ message continues the same conversation: the AI sees every earlier turn and plan
 talk) gets no tool calls and no answer, just a short light-hearted line of its own pointing back to
 planning (example 15).
 
-**Check how the reply ended before trusting it** (`planner.py`): a reply that was declined (`content_filter`),
+**Check how the reply ended before trusting it** (`planner/agent_loop.py`): a reply that was declined (`content_filter`),
 cut off (`length`), still calling tools at the request limit, or a tool's retries used up are errors, not plans.
 
 **Asking about the deck.** Which rack stands in a bay, and which wells hold vials, is something the person knows
@@ -142,13 +143,13 @@ built for this cell's job.
 ## Settings and why
 
 - The model is `provider:model`, chosen under ⚙: `anthropic:claude-sonnet-5-5` by default, other Claude models, or
-  Gemini (`google:...`). The picker offers a few (`MODELS` in `planner.py`) and takes any other name of the two
+  Gemini (`google:...`). The picker offers a few (`MODELS` in `planner/agent_loop.py`) and takes any other name of the two
   providers. Sonnet costs half as much per token as Opus 5.5, and planning against a fixed menu of steps is well
   within its reach. Comparing models on the same examples is the point of having more than one.
-- Thinking `high` (`SETTINGS` in `planner.py`): one provider-neutral setting that Pydantic AI maps for each model
+- Thinking `high` (`SETTINGS` in `planner/agent_loop.py`): one provider-neutral setting that Pydantic AI maps for each model
   (adaptive thinking on Claude, a thinking budget on Gemini).
 - No forced tool choice: the system prompt says when to submit, and when not to.
-- Tool retries: a spec the deck refuses goes back to the AI to fix, up to 5 times in one run (`tools.py`).
+- Tool retries: a spec the deck refuses goes back to the AI to fix, up to 5 times in one run (`planner/tools.py`).
 
 ## Try it
 

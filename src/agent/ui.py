@@ -60,14 +60,14 @@ from .rack_dialogs import RackDeckDialog, RackSetupDialog, short_wells
 from .settings_dialog import ConnectionCheck, SettingsDialog
 from .workers import LayerWorker, PlanWorker, RunWorker
 from .inventory import ControllerInventory, DemoInventory
-from .planner import (
+from .planner.agent_loop import (
     PROVIDER_NAMES,
     PlanningError,
     needs_key,
     provider_of,
 )
-from .spec import WorkflowSpec
-from .validator import Report, validate
+from .planner.spec import WorkflowSpec
+from .planner.validator import Report, validate
 
 # a question card in the conversation pane: framed, so it reads as one block under the messages
 CARD_STYLE = """
@@ -901,7 +901,7 @@ class Window(QMainWindow):
         )
 
     def _fill_table(self, spec: WorkflowSpec, report: Report) -> None:
-        from .compiler import vial_name
+        from .scheduler.compiler import vial_name
 
         self.table.setRowCount(0)
         self.rows = {}

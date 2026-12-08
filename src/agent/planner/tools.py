@@ -36,7 +36,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelRetry, Tool
 
-from .inventory import Inventory
+from ..inventory import Inventory
 from .spec import RackSetup, WorkflowSpec
 from .validator import Report, bays_used, validate
 

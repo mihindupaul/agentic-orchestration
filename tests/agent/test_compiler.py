@@ -10,11 +10,11 @@ pytest.importorskip("orca.driver_management.device_factory_context")  # Orca 3
 pytest.importorskip("pydantic_ai")  # importing the agent package loads the planner
 pytest.importorskip("pydantic")
 
-from agent.compiler import build_topology, compile_spec, run, vial_name  # noqa: E402
+from agent.scheduler.compiler import build_topology, compile_spec, run, vial_name  # noqa: E402
 from agent.inventory import ControllerInventory, DemoInventory  # noqa: E402
 from deck import described  # noqa: E402
-from agent.validator import validate  # noqa: E402
-from agent.spec import WorkflowSpec  # noqa: E402
+from agent.planner.validator import validate  # noqa: E402
+from agent.planner.spec import WorkflowSpec  # noqa: E402
 from agent.scheduler.cell import DriverLayer  # noqa: E402
 from agent.scheduler.core import ControllerConfig  # noqa: E402
 from controller.cell import capabilities  # noqa: E402
@@ -403,7 +403,7 @@ def test_vials_swap_rows_through_transit_wells_and_a_chain_waits_for_its_well(ca
     The simulator's vials keep their codes, so the code in each well afterwards shows where each vial went."""
     import logging
 
-    from agent.validator import validate
+    from agent.planner.validator import validate
 
     caplog.set_level(logging.INFO)  # Orca reports a deadlock rescue at INFO
 

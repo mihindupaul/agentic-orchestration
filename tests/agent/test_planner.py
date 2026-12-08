@@ -20,9 +20,9 @@ from controller.cell import DemoCell  # noqa: E402
 from controller.mcp_server import Background  # noqa: E402
 
 from agent import DemoInventory, PlanningError, WorkflowSpec, plan_workflow  # noqa: E402
-from agent.planner import SETTINGS, SYSTEM_PROMPT  # noqa: E402
-from agent.tools import BayGuess, PlanBox, make_tools  # noqa: E402
-from agent.validator import validate  # noqa: E402
+from agent.planner.agent_loop import SETTINGS, SYSTEM_PROMPT  # noqa: E402
+from agent.planner.tools import BayGuess, PlanBox, make_tools  # noqa: E402
+from agent.planner.validator import validate  # noqa: E402
 from controller.labware import SBS96  # noqa: E402
 from deck import described  # noqa: E402
 
@@ -197,9 +197,9 @@ def test_the_agent_carries_no_description_of_the_cell():
         "ask_rack_setup",
         "ask_vial_selection",
     }  # its own tools
-    import agent.tools
+    import agent.planner.tools
 
-    assert not hasattr(agent.tools, "CELL")
+    assert not hasattr(agent.planner.tools, "CELL")
 
 
 def test_the_cell_tools_come_from_the_controller_over_mcp():
@@ -362,7 +362,7 @@ def test_a_model_name_picks_its_provider_and_uses_the_key_it_is_given():
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.models.google import GoogleModel
 
-    from agent.planner import MODEL, MODELS, make_model, provider_of
+    from agent.planner.agent_loop import MODEL, MODELS, make_model, provider_of
 
     claude = make_model(MODEL, "sk-ant-test")
     gemini = make_model("google:gemini-3.8-flash", "AIza-test")
@@ -405,7 +405,7 @@ def ruled_spec(steps):
 
 
 def test_rules_decide_per_vial_and_the_first_match_wins():
-    from agent.spec import decide
+    from agent.planner.spec import decide
 
     heat = (
         WorkflowSpec.model_validate(
@@ -612,7 +612,7 @@ def test_an_accepted_spec_that_is_not_marked_ready_is_not_ready():
 
 # ------------------------------------------------------------------------------------------- sources
 def source(**kw):
-    from agent.spec import Source
+    from agent.planner.spec import Source
 
     return Source(bay=3, **kw)
 
@@ -735,7 +735,7 @@ def test_the_system_prompt_keeps_the_ai_to_workcell_planning():
 def test_an_ollama_model_runs_locally_without_a_key():
     from pydantic_ai.models.ollama import OllamaModel
 
-    from agent.planner import OLLAMA_URL, make_model, needs_key
+    from agent.planner.agent_loop import OLLAMA_URL, make_model, needs_key
 
     local = make_model("ollama:gemma4:26b")  # the name keeps its own colon
     assert isinstance(local, OllamaModel) and local.model_name == "gemma4:26b"
@@ -752,7 +752,7 @@ def test_local_models_lists_what_ollama_has_and_nothing_when_it_is_not_running()
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    from agent.planner import local_models
+    from agent.planner.agent_loop import local_models
 
     class Ollama(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1057,7 +1057,7 @@ def test_a_bay_already_answered_about_is_never_asked_about_again():
 def test_the_ais_rack_type_guess_reaches_the_dialog_only_if_the_person_named_it():
     """The AI suggests sbs24 for bay 3: the dialog gets it only when the person's words name it ("24-position",
     "sbs24"); otherwise it opens with no rack type chosen."""
-    from agent.tools import named_in
+    from agent.planner.tools import named_in
 
     seen = []
     catalog = DemoInventory().capabilities()["deck"]["rack_types"]
@@ -1205,7 +1205,7 @@ SBS24_ALL = [f"{r}{c}" for c in range(1, 7) for r in "ABCD"]
 
 def test_a_reply_that_promises_a_dialog_is_sent_back_to_ask_now():
     """With a dialog at hand, "I'll show you the grid" is not an answer: the AI is told to call the tool, and does."""
-    from agent.tools import promises_a_dialog
+    from agent.planner.tools import promises_a_dialog
 
     assert promises_a_dialog("I'll show you the bay 2 grid so you can click both sets.")
     assert promises_a_dialog("Let me ask you what stands there.")

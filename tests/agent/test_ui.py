@@ -14,10 +14,10 @@ from types import SimpleNamespace  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QTextBrowser  # noqa: E402
 
 from agent.inventory import DemoInventory  # noqa: E402
-from agent.spec import WorkflowSpec  # noqa: E402
+from agent.planner.spec import WorkflowSpec  # noqa: E402
 from agent.ui import PlanWorker as RealPlanWorker  # noqa: E402  (no_api replaces ui.PlanWorker)
 from agent.ui import Window  # noqa: E402
-from agent.validator import validate  # noqa: E402
+from agent.planner.validator import validate  # noqa: E402
 from deck import described  # noqa: E402
 
 
@@ -801,7 +801,7 @@ def test_the_model_and_a_key_per_provider_are_set_under_the_gear_and_kept_in_qt_
 ):
     from PySide6.QtWidgets import QDialog, QLineEdit
 
-    from agent.planner import MODEL, MODELS
+    from agent.planner.agent_loop import MODEL, MODELS
 
     _, app = window
     store = _store(tmp_path / "agent.ini")
@@ -938,7 +938,7 @@ def test_a_local_ollama_model_needs_no_key_and_is_listed_from_ollama(
     from PySide6.QtWidgets import QDialog
 
     from agent import settings_dialog
-    from agent.planner import OLLAMA_URL
+    from agent.planner.agent_loop import OLLAMA_URL
 
     _, app = window
     for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
@@ -1088,7 +1088,7 @@ def test_the_planner_waits_for_the_persons_answer_in_the_rack_dialog(
     from PySide6.QtWidgets import QDialog
 
     from agent import workers
-    from agent.planner import PlanningError
+    from agent.planner.agent_loop import PlanningError
 
     w, app = window
     answers = []
