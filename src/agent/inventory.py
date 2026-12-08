@@ -1,7 +1,7 @@
 """Where the agent's plain code learns the cell: what it can do (its capability model).
 
 The planner never assumes what the cell is; it asks. What stands on the deck (rack types, vials) is not something
-the cell can see: the person says it, in the request or in the window's rack dialog, and it travels in the plan
+the cell can see: the person says it, in the request or in the window's rack panels, and it travels in the plan
 (`spec.racks`). Two sources answer what the cell is:
 
   ControllerInventory  the live answer, from the workcell controller service (`make ctl`).

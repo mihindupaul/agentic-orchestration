@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .rack_dialogs import short_wells
+from .rack_panels import short_wells
 from .planner.spec import Heat, WorkflowSpec
 from .planner.validator import Report
 

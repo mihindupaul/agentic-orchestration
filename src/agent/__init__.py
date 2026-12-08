@@ -16,7 +16,8 @@ The model only ever produces data, a WorkflowSpec. Plain code does everything th
     validator.py   the spec against the cell's capability model and the deck the person stated
   inventory.py   what the cell is: from the live controller, or its declaration alone (the demo)
   ui.py          the window: Describe > Run (make agent-ui, or uv run --all-extras python -m agent.ui)
-  rack_dialogs.py  the window's rack dialogs: what stands in the bays, and wells to pick (vials, destinations, transit)
+  rack_panels.py  the window's rack panels (cards in the conversation): what stands in the bays, and wells to pick
+                 (vials, destinations, transit)
   plan_view.py   how the window shows a plan: its structure (Details) and the job size and deck check
   settings_dialog.py  the window's settings (⚙: model, keys, controller, demo deck) and the controller check
   workers.py     the window's background threads: planning, building Orca's driver layer, running a plan

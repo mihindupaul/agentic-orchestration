@@ -1,16 +1,17 @@
-"""The window's rack dialogs: a bay's rack as a grid of wells to click, for the questions the planning agent asks
-the person about the deck (`tools.RackAsker`).
+"""The window's rack panels: the questions the planning agent asks the person about the deck
+(`tools.RackAsker`), each a card in the conversation pane with a bay's rack as a grid of wells to click.
 
-  RackPanel        one bay: a rack-type drop-down (none chosen unless the conversation named one) and its wells as
-                   a gapless grid, with clickable row and column headers, Select all / none / Invert
-  RackDeckDialog   what stands in several bays (ask_rack_setup): the AI's question on top, a tab per bay, OK when
-                   every bay has a rack type
-  RackSetupDialog  one bay's wells to pick (ask_vial_selection): which vials to work on, where they go (in order,
-                   each shown next to its vial) or where they wait during a swap
+  RackGrid            one bay: a rack-type drop-down (none chosen unless the conversation named one) and its wells
+                      as a gapless grid, with clickable row and column headers, Select all / none / Invert
+  QuestionPanel       what every question card shares: the AI's question in a banner on top, Answer (enabled once
+                      the answer is complete) and Skip, and `finished` when either is pressed
+  RackSetupPanel      what stands in several bays (ask_rack_setup): a tab per bay, Answer when every bay has a
+                      rack type
+  VialSelectionPanel  one bay's wells to pick (ask_vial_selection): which vials to work on, where they go (in
+                      order, each shown next to its vial) or where they wait during a swap
 
-The AI's question heads every dialog in a prominent banner, so the person keeps the context of the conversation.
-The window shows them as cards in the conversation pane, under the last message (`Window.ask_in_chat`), with
-Answer and Skip in place of OK and Cancel.
+The window shows a panel under the last message (`Window.ask_in_chat`) and waits for `finished`; the rest of the
+window stays live meanwhile.
 """
 
 from __future__ import annotations
@@ -20,8 +21,6 @@ import html
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
@@ -43,7 +42,11 @@ QPushButton:disabled { background: #fafafa; color: #cfd8dc; }
 QPushButton[edge_top="true"] { border-top: 1px solid #b0bec5; }
 QPushButton[edge_left="true"] { border-left: 1px solid #b0bec5; }
 """
-# The AI's question at the top of the rack dialog: a blue banner with dark text, the same in light and dark mode.
+# A question card in the conversation pane: framed, so it reads as one block under the messages.
+CARD_STYLE = """
+#card { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
+"""
+# The AI's question at the top of a question card: a blue banner with dark text, the same in light and dark mode.
 QUESTION_STYLE = """
 QLabel { background: #e3f2fd; color: #0d47a1; border: 2px solid #1e88e5; border-radius: 6px; padding: 10px; }
 """
@@ -55,7 +58,7 @@ QPushButton:hover { background: #c8e6c9; color: #1b5e20; }
 
 
 def _banner(lead: str, asked: str) -> QLabel:
-    """The AI's question at the top of a rack dialog, first and prominent: the dialog opens in the middle of a
+    """The AI's question at the top of a question card, first and prominent: the card opens in the middle of a
     conversation, so the person sees at once what is being asked."""
     label = QLabel(
         f"<div style='font-size:11pt'>{lead}</div>"
@@ -72,7 +75,7 @@ def _sorted_types(types: dict) -> dict:
     return dict(sorted(types.items(), key=lambda kv: -kv[1]["rows"] * kv[1]["cols"]))
 
 
-class RackPanel(QWidget):
+class RackGrid(QWidget):
     """One bay's rack as a grid of wells to click, for one of two questions (`purpose`), which mean different things:
 
       setup   what stands in the bay (`ask_rack_setup`): the person picks the rack type and the wells holding a
@@ -143,7 +146,7 @@ class RackPanel(QWidget):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSizeConstraint(
             QGridLayout.SetFixedSize
-        )  # the grid keeps its size, not the dialog's
+        )  # the grid keeps its size, not the card's
         self.count = QLabel()
         self.pairs = (
             QLabel()
@@ -202,7 +205,7 @@ class RackPanel(QWidget):
             if item.widget():
                 item.widget().setParent(
                     None
-                )  # off the dialog now, not only when the deletion runs
+                )  # off the card now, not only when the deletion runs
                 item.widget().deleteLater()
         self.buttons = {}
         self.headers = {}
@@ -326,9 +329,51 @@ class RackPanel(QWidget):
         return {"rack_type": self.rack_type(), "wells": self.selected()}
 
 
-class RackSetupDialog(QDialog):
-    """One bay's rack panel (`RackPanel`) under the AI's question, with OK and Cancel: the window asks it to choose
-    which of a bay's vials to work on (`ask_vial_selection`). The panel's controls are reachable on the dialog."""
+class QuestionPanel(QWidget):
+    """One of the AI's questions as a card in the conversation pane: the question in a banner on top, the panel's
+    own content under it, and Answer and Skip. Answer is enabled once the answer is complete (`_ready`). Pressing
+    either, or `skip()` (the window closing), sets `answered` and fires `finished` once."""
+
+    finished = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet(CARD_STYLE)
+        self.answered = False
+        self._done = False
+        # bound methods, not lambdas: a lambda holding the panel would keep it alive after the window lets it go
+        self.ok = QPushButton("Answer", clicked=self._answer)
+        self.skip_button = QPushButton("Skip", clicked=self.skip)
+
+    def _lay_out(self, banner: QLabel, content: QWidget) -> None:
+        layout = QVBoxLayout(self)
+        layout.addWidget(banner)
+        layout.addWidget(content)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(self.skip_button)
+        row.addWidget(self.ok)
+        layout.addLayout(row)
+
+    def skip(self) -> None:
+        self._finish(False)
+
+    def _answer(self) -> None:
+        self._finish(True)
+
+    def _finish(self, answered: bool) -> None:
+        if self._done:
+            return
+        self._done, self.answered = True, answered
+        self.finished.emit()
+
+
+class VialSelectionPanel(QuestionPanel):
+    """One bay's rack grid (`RackGrid`) under the AI's question: the window asks it to choose which of a bay's vials
+    to work on, where they go or where they wait (`ask_vial_selection`). The grid's controls are reachable on the
+    panel."""
 
     def __init__(self, question: dict, parent=None):
         super().__init__(parent)
@@ -349,8 +394,8 @@ class RackSetupDialog(QDialog):
                 f"Choose free wells in <b>bay {bay}</b> where vials can wait:",
             ),
         }[role]
-        self.setWindowTitle(f"Bay {bay}: " + (title if choosing else "rack and vials"))
-        self.panel = RackPanel(
+        self.title = f"Bay {bay}: " + (title if choosing else "rack and vials")
+        self.rack = RackGrid(
             question["rack_types"],
             question.get("purpose", "setup"),
             question.get("rack_type"),
@@ -361,12 +406,6 @@ class RackSetupDialog(QDialog):
             count=question.get("count"),
             paired_with=question.get("paired_with"),
         )
-        done = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            accepted=self.accept,
-            rejected=self.reject,
-        )
-        self.ok = done.button(QDialogButtonBox.Ok)
         asked = question.get("question") or (
             f"Which vials of bay {bay}?"
             if choosing
@@ -375,73 +414,59 @@ class RackSetupDialog(QDialog):
         if not choosing:
             lead = f"Say what stands in <b>bay {bay}</b>:"
         self.ask = _banner(lead, asked)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.ask)
-        layout.addWidget(self.panel)
-        layout.addWidget(done)
-        self.panel.changed.connect(self._ready)
+        self._lay_out(self.ask, self.rack)
+        self.rack.changed.connect(self._ready)
         self._ready()
 
-    def __getattr__(self, name):  # the panel's controls, as if they were the dialog's
-        panel = self.__dict__.get("panel")
-        if panel is None:
+    def __getattr__(self, name):  # the grid's controls, as if they were the panel's
+        rack = self.__dict__.get("rack")
+        if rack is None:
             raise AttributeError(name)
-        return getattr(panel, name)
+        return getattr(rack, name)
 
     def _ready(self) -> None:
-        self.ok.setEnabled(self.panel.complete())
+        self.ok.setEnabled(self.rack.complete())
 
     def answer(self) -> dict:
-        return self.panel.answer()
+        return self.rack.answer()
 
 
-class RackDeckDialog(QDialog):
+class RackSetupPanel(QuestionPanel):
     """What stands in several bays, asked once (`ask_rack_setup`): the AI's question on top, one tab per bay, each a
-    rack panel (`RackPanel`: rack type and the wells holding a vial). A tab shows a tick once its bay has a rack
-    type; OK is enabled when every bay has one, so the person answers them all at once."""
+    rack grid (`RackGrid`: rack type and the wells holding a vial). A tab shows a tick once its bay has a rack
+    type; Answer is enabled when every bay has one, so the person answers them all at once."""
 
     def __init__(self, question: dict, parent=None):
         super().__init__(parent)
         bays = question["bays"]
         names = ", ".join(str(b["bay"]) for b in bays)
-        self.setWindowTitle(
-            f"Bay{'s' if len(bays) > 1 else ''} {names}: racks and vials"
-        )
+        self.title = f"Bay{'s' if len(bays) > 1 else ''} {names}: racks and vials"
         self.tabs = QTabWidget()
-        self.panels: dict = {}  # bay -> its panel
+        self.racks: dict = {}  # bay -> its grid
         for b in bays:
-            panel = RackPanel(
+            rack = RackGrid(
                 question["rack_types"], "setup", b.get("rack_type"), b.get("wells")
             )
-            panel.changed.connect(self._ready)
-            self.panels[b["bay"]] = panel
-            self.tabs.addTab(panel, f"Bay {b['bay']}")
-        done = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            accepted=self.accept,
-            rejected=self.reject,
-        )
-        self.ok = done.button(QDialogButtonBox.Ok)
+            rack.changed.connect(self._ready)
+            self.racks[b["bay"]] = rack
+            self.tabs.addTab(rack, f"Bay {b['bay']}")
         lead = f"Say what stands in <b>bay{'s' if len(bays) > 1 else ''} {names}</b>:"
         self.ask = _banner(
             lead, question.get("question") or f"Which racks stand in bays {names}?"
         )
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.ask)
-        layout.addWidget(self.tabs)
-        layout.addWidget(done)
+        self._lay_out(self.ask, self.tabs)
         self._ready()
 
     def _ready(self) -> None:
-        """Tick each bay with a rack type; OK only when every bay has one."""
-        for i, (bay, panel) in enumerate(self.panels.items()):
-            done = panel.rack_type() is not None
+        """Tick each bay with a rack type; Answer only when every bay has one."""
+        for i, (bay, rack) in enumerate(self.racks.items()):
+            done = rack.rack_type() is not None
             self.tabs.setTabText(i, f"Bay {bay}" + (" ✓" if done else ""))
-        self.ok.setEnabled(all(p.rack_type() is not None for p in self.panels.values()))
+        self.ok.setEnabled(all(r.rack_type() is not None for r in self.racks.values()))
 
     def answer(self) -> dict:
         """{bay: {"rack_type", "wells"}} for every bay."""
-        return {bay: panel.answer() for bay, panel in self.panels.items()}
+        return {bay: rack.answer() for bay, rack in self.racks.items()}
 
 
 def short_wells(wells: list) -> str:

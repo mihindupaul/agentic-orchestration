@@ -65,7 +65,7 @@ cell itself) and hands in a `WorkflowSpec`: processes built from a fixed menu of
 does everything that has to be right: the validator checks the spec against the cell's published capability
 model (bays, racks, operations and their limits, measured values; none of them written in the agent) and the
 live deck (each bay's reported rack type, vials that fit each station and rack, and what the person stated about
-the deck, asked in a rack dialog when the request is unclear), a person approves it,
+the deck, asked in a rack panel when the request is unclear), a person approves it,
 and the compiler builds the Orca topology and workflow and runs it. Per-vial decisions are made in plain code
 inside each vial's thread while it runs; no model is called during a run. A PySide6 window (Describe > Run) is
 the way in.

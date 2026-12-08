@@ -14,7 +14,7 @@ capability model (through the inventory) and checks the spec against it first:
     (the vial is the source rack type's, its width against the widest each station or rack takes).
 
 The deck is what the person said (`spec.racks`: each bay's rack type and, when they said it, which wells hold
-vials, from the request or the window's rack dialog): the cell cannot see its racks. Every bay a plan uses has to be
+vials, from the request or the window's rack panels): the cell cannot see its racks. Every bay a plan uses has to be
 described. Where the vials were not described, every well the plan names is taken to hold one; a deck that differs
 from what was said shows when the arm gets there (an empty grip, a collision) and fails the run there.
 
