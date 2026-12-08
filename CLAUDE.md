@@ -72,7 +72,9 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - The workcell is a completely imaginary design made up for education, never a model of a real instrument (no
   "realistic", "based on", "approximate"). Call it the "workcell". Do not name, compare it to or attribute its
   layout or behaviour to any commercial product or manufacturer, and never add third-party screenshots, footage
-  or proprietary material.
+  or proprietary material. One exception, being explored: the Opentrons Flex may be named as a second, real
+  platform for the agent, driven through PyLabRobot's own driver and simulated with Opentrons' open-source
+  software. Name no other commercial instrument or manufacturer.
 - Deployment boundary (`docs/simulator-vm.md`): the simulator and RViz run in the container or VM; everything else
   (controller, Orca, the agent) runs on the host and reaches the simulator only over TCP. Host-side code never
   imports `simulator` and takes the simulator address as configuration (default 127.0.0.1).
