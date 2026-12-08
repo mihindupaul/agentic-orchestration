@@ -835,6 +835,37 @@ def test_the_ai_asks_about_an_unclear_rack_and_the_answer_goes_into_the_spec():
     ]
 
 
+def test_two_questions_in_one_reply_are_asked_one_after_the_other():
+    """The AI may ask about two bays in one reply (two tool calls). Pydantic AI runs a reply's tool calls side by
+    side unless a tool is sequential; the window shows one question at a time, so the person is asked one after
+    the other, never twice at once."""
+    import threading
+    import time
+
+    lock, asked, open_now, most = threading.Lock(), [], [0], [0]
+
+    def person(question):
+        with lock:
+            asked.append(question["bays"][0]["bay"])
+            open_now[0] += 1
+            most[0] = max(most[0], open_now[0])
+        time.sleep(
+            0.2
+        )  # the person takes a moment; a second question now would overlap
+        with lock:
+            open_now[0] -= 1
+        return None
+
+    def ask(bay):
+        return (
+            "ask_rack_setup",
+            {"question": f"What is in bay {bay}?", "bays": [{"bay": bay}]},
+        )
+
+    plan("scan bay 3 and bay 8", [[ask(3), ask(8)]], ask_rack=person)
+    assert sorted(asked) == [3, 8] and most[0] == 1
+
+
 def test_without_a_dialog_or_an_answer_the_ai_is_told_to_ask_in_its_reply():
     tools = tools_of()
     assert "ask the person in your reply" in setup(tools, 4)

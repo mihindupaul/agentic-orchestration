@@ -444,9 +444,12 @@ def make_tools(
 
     # Each tool may be retried a few times in one run: a spec the deck refuses, then a fixed one, then maybe
     # another fix. Beyond that the run stops with an error rather than looping.
+    # Sequential: Pydantic AI runs the tool calls of one reply side by side, each in a thread, unless a tool is
+    # sequential. These share the box (the spec, the person's answers), and two questions at once would open two
+    # cards in the window, so each runs alone, in the order the AI called them.
     return [
-        Tool(submit_workflow, max_retries=5),
-        Tool(mark_plan_ready, max_retries=3),
-        Tool(ask_rack_setup, max_retries=2),
-        Tool(ask_vial_selection, max_retries=2),
+        Tool(submit_workflow, max_retries=5, sequential=True),
+        Tool(mark_plan_ready, max_retries=3, sequential=True),
+        Tool(ask_rack_setup, max_retries=2, sequential=True),
+        Tool(ask_vial_selection, max_retries=2, sequential=True),
     ]
