@@ -8,7 +8,7 @@ runs the approved plan on a simulated workcell.
 ▶ [Watch the demo on YouTube](https://youtu.be/zt8w7BbDiQU)
 
 You describe a job in plain words, such as "swap 5 vials of bay 3 with bay 2". The agent asks about whatever the
-request leaves open, in dialogs made for the job, and writes the plan as data. Plain code then checks the plan,
+request leaves open, in panels made for the job, and writes the plan as data. Plain code then checks the plan,
 and once you approve it, the cell runs it with no further model calls. The workcell is imaginary, designed from
 scratch for education: a SCARA arm, a balance, a barcode scanner, a heated well and eight bays for SBS-footprint
 racks in six formats. It comes with a simulator (ROS 2 and RViz), a controller and an Orca driver plug-in.
@@ -59,7 +59,7 @@ More: `make test` runs the tests; [`src/agent/README.md`](src/agent/README.md) e
 2. **Clarify.** The agent (Claude by default, through [Pydantic AI](https://github.com/pydantic/pydantic-ai))
    learns the cell from the controller (`describe_cell`, over MCP). It asks about anything the request leaves open
    with tools of its own, instead of guessing:
-   - `ask_rack_setup`: one dialog for every bay it needs, with a tab per bay. Each tab has a rack-type picker and
+   - `ask_rack_setup`: one panel for every bay it needs, with a tab per bay. Each tab has a rack-type picker and
      a clickable well grid for the wells that hold vials. The cell cannot see its vials, so your answer is what
      the plan relies on.
    - `ask_vial_selection`: a clickable well grid for picking which vials to work on (source), where they go
@@ -97,7 +97,7 @@ default or Gemini, through [Pydantic AI](https://github.com/pydantic/pydantic-ai
 window). It learns the cell from the cell: the controller's MCP endpoint publishes `describe_cell` (bays, racks,
 instruments, the steps and their limits), and the agent's MCP client offers it to the AI next to its own tools.
 What stands on the deck (rack types, vials) the cell cannot see, so the person says it, in the request or in the
-window's dialogs, which the AI opens when the request leaves something open: one rack dialog for every bay it needs
+window's rack panels, which the AI opens in the conversation when the request leaves something open: one panel for every bay it needs
 (a tab per bay: rack type and the wells holding vials), and a grid to pick which vials to work on, where they go, or
 where they wait during a swap. Asked to "describe the workcell", it reports the cell's
 whole configuration from `describe_configuration` (every device with the code that drives it, its protocol,
@@ -111,7 +111,7 @@ thread per vial) that runs through the controller. The AI plans; it is not calle
 is missing, it asks instead of guessing.
 
 A small PySide6 window ties it together for demos: chat with the AI about what should happen (or pick an
-example), answer its questions about the deck in dialogs, see the confirmed plan with its job size and deck check,
+example), answer its questions about the deck in panels, see the confirmed plan with its job size and deck check,
 **Run this**, approve, then watch Orca's run
 state and every vial's status, and stop the run if needed. Off-topic questions get a light-hearted nudge back to
 planning. See

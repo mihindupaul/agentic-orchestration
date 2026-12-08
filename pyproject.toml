@@ -46,7 +46,7 @@ workcell-controller = "controller.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent = ["prompts/*.md"]
+"agent.planner" = ["prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

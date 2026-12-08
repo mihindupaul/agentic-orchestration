@@ -6,11 +6,10 @@ neighbours:
 ```
  host (Mac or Linux)                                                   container or VM
  ─────────────────────────────────────────────────────────────────    ────────────────────────
- agent        request -> AI (plans only) -> WorkflowSpec (data)
-                -> validator (the cell's model, the deck) -> a person approves
-                -> compiler -> Orca workflow
- agent/scheduler  Orca schedules one thread per vial over the arm
-                and the instruments; drivers call the controller
+ agent/planner    request -> AI (plans only) -> WorkflowSpec (data)
+                    -> validator (the cell's model, the deck) -> a person approves
+ agent/scheduler  compiler -> Orca workflow; Orca schedules one thread per
+                    vial over the arm and the instruments; drivers call the controller
  controller   one owner of the hardware;  ── TCP ───────────────────>  simulator (devices)
                 declared deck: names -> coordinates                    ros2: RViz view, noVNC
 ```
@@ -59,19 +58,21 @@ errors, as the cell declares, so its fault latch does not depend on whose driver
 **Rack jobs are workflows, not controller code.** Which vials, in what order, how many scan retries, what to do
 with a vial that will not read: an Orca workflow composes these from the controller's operations.
 
-**Planning agent** (`agent`): an AI model (Claude by default, or Gemini), through Pydantic AI's agent loop, looks
-at the cell and the deck with the tools the controller publishes over MCP (it carries no description of the
+**Planning agent** (`agent`: the planning in `agent/planner`, the window at the top of the package): an AI
+model (Claude by default, or Gemini), through Pydantic AI's agent loop, looks at the cell and the deck with the tools the controller publishes over MCP (it carries no description of the
 cell itself) and hands in a `WorkflowSpec`: processes built from a fixed menu of steps
 (scan, weigh, heat), per-vial rules, destination wells, transit wells for swaps and routes decided mid-flight. The model never writes code. Plain code
 does everything that has to be right: the validator checks the spec against the cell's published capability
 model (bays, racks, operations and their limits, measured values; none of them written in the agent) and the
 live deck (each bay's reported rack type, vials that fit each station and rack, and what the person stated about
-the deck, asked in a rack dialog when the request is unclear), a person approves it,
+the deck, asked in a rack panel when the request is unclear), a person approves it,
 and the compiler builds the Orca topology and workflow and runs it. Per-vial decisions are made in plain code
 inside each vial's thread while it runs; no model is called during a run. A PySide6 window (Describe > Run) is
 the way in.
 
-**Scheduler** (`agent/scheduler`, inside the agent): Orca's driver plug-in, the cell as Orca resources. Its
+**Scheduler** (`agent/scheduler`, inside the agent): the compiler and Orca's driver plug-in. The compiler
+(`compiler.py`) turns an approved `WorkflowSpec` into an Orca topology and workflow, one thread per vial, and runs
+it; it reads the spec but never changes it. The driver plug-in is the cell as Orca resources. Its
 driver layer is built once, when the connection to the controller is made, from the controller's declaration
 alone (no plan, no model): the arm as an Orca transporter (`CellArm`), one Orca device per declared instrument
 with a driver that offers exactly its declared operations, and station teachpoints from the declared positions.

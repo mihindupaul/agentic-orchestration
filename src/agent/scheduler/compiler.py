@@ -52,16 +52,16 @@ from orca.workflow_models.thread_context import ThreadContext
 from orca.workflow_models.workflow_context import WorkflowContext
 from orca.workflow_models.workflow_templates import WorkflowTemplate
 
-from .scheduler.cell import (
+from .cell import (
     VIAL_TYPE,
     DriverLayer,
     Instrument,
     rack_positions,
     well_position,
 )
-from .scheduler.core import ControllerConfig
+from .core import ControllerConfig
 
-from .spec import (
+from ..planner.spec import (
     DERIVED,
     Heat,
     Process,
@@ -71,7 +71,7 @@ from .spec import (
     decide,
     decide_route,
 )
-from .validator import Report
+from ..planner.validator import Report
 
 
 @dataclass
@@ -423,8 +423,8 @@ async def run(plan: CompiledPlan, on_state=None, on_submitted=None) -> dict:
     `on_state(text)` hears "building", "running" and "finished"; `on_submitted(runtime, execution_id)` is
     passed to run_workflow."""
     say = on_state or (lambda text: None)
-    from .scheduler.core import CellCore
-    from .scheduler.embedded import run_workflow
+    from .core import CellCore
+    from .embedded import run_workflow
 
     say("building")
     await tell_the_deck(plan)
@@ -449,7 +449,7 @@ async def tell_the_deck(plan: CompiledPlan) -> None:
     """Tell the controller what the plan says stands in each bay (`spec.racks`), before anything moves: the cell
     cannot see its racks, so it works from the plan's word, and a deck that differs fails the run where the arm
     finds out (an empty grip, a collision)."""
-    from .scheduler.core import CellCore
+    from .core import CellCore
 
     core = CellCore(plan.config)
     try:
@@ -464,7 +464,7 @@ async def tell_the_deck(plan: CompiledPlan) -> None:
 async def build(plan: CompiledPlan):
     """The runnable Orca system for a compiled plan, embedded in this process (this is where Orca computes the
     arm's routes)."""
-    from .scheduler.embedded import Embedded
+    from .embedded import Embedded
 
     return await Embedded.build(
         plan.spec.name,

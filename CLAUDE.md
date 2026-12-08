@@ -20,8 +20,8 @@ One `pyproject.toml`, packages under `src/`; non-Python parts get their own top-
 | `src/simulator/` | the device simulator (stdlib plus small free, open-source libraries: the `simulator` extra) | `docs/assumptions.md` |
 | `src/plr_simulator_drivers/` | PyLabRobot-style drivers for the simulator's devices (arm, balance, heater, code reader, admin channel); PyLabRobot and stdlib only, never imports the controller | `docs/plr-drivers.md` |
 | `src/controller/` | the cells it can run (`cells/simulator01/`: deck, devices (kind + driver), ports, operations, what driver errors mean), the kinds of device (`kinds.py`), rack types (`labware.py`), operations, the service (`make ctl`), its MCP endpoint (`mcp_server.py`), the device shell (`make cli`) | its `README.md` |
-| `src/agent/` | the planning agent: `spec.py`, `tools.py`, `planner.py`, `validator.py`, `compiler.py`, `ui.py` and the window's parts (`rack_dialogs.py`, `plan_view.py`, `settings_dialog.py`, `workers.py`) | its `README.md` |
-| `src/agent/scheduler/` | the scheduler: Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded in-process (`embedded.py`) | `docs/orca-integration.md` |
+| `src/agent/` | the planning agent: `planner/` (`spec.py`, `agent_loop.py`, `tools.py`, `validator.py`: making and checking a plan, no Qt), `ui.py` and the window's parts (`chat_view.py`, `rack_panels.py`, `plan_view.py`, `settings_dialog.py`, `workers.py`) | its `README.md` |
+| `src/agent/scheduler/` | the scheduler: the compiler (`compiler.py`: spec -> Orca workflow), Orca's driver plug-in for the cell (`cell.py`, `core.py`), Orca embedded in-process (`embedded.py`) | `docs/orca-integration.md` |
 | `ros2/` | the simulator's ROS 2 host and RViz view; `docker/` (default) and `vm/` | `docs/simulator-vm.md` |
 | `examples/agent_requests/` | example requests as text files (`# expect: plan` or `no plan`) | its `README.md` |
 | `tests/` | one folder per package, the real stack in-process | the testing pattern below |
@@ -72,7 +72,9 @@ in `tests/controller/test_controller.py`). Set up state and faults through `sim.
 - The workcell is a completely imaginary design made up for education, never a model of a real instrument (no
   "realistic", "based on", "approximate"). Call it the "workcell". Do not name, compare it to or attribute its
   layout or behaviour to any commercial product or manufacturer, and never add third-party screenshots, footage
-  or proprietary material.
+  or proprietary material. One exception, being explored: the Opentrons Flex may be named as a second, real
+  platform for the agent, driven through PyLabRobot's own driver and simulated with Opentrons' open-source
+  software. Name no other commercial instrument or manufacturer.
 - Deployment boundary (`docs/simulator-vm.md`): the simulator and RViz run in the container or VM; everything else
   (controller, Orca, the agent) runs on the host and reaches the simulator only over TCP. Host-side code never
   imports `simulator` and takes the simulator address as configuration (default 127.0.0.1).

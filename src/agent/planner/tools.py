@@ -36,7 +36,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelRetry, Tool
 
-from .inventory import Inventory
+from ..inventory import Inventory
 from .spec import RackSetup, WorkflowSpec
 from .validator import Report, bays_used, validate
 
@@ -132,7 +132,7 @@ def make_tools(
         # The schema check has already happened: a single Pydantic model parameter makes the tool's input schema
         # the WorkflowSpec schema itself, and arguments that do not fit go back to the model with the field errors
         # before this function runs.
-        # What the person answered in the rack dialog is what they said: it replaces whatever the spec says about
+        # What the person answered in the rack panel is what they said: it replaces whatever the spec says about
         # those bays, so a plan cannot drop or change an answer.
         stated = {r.bay: r for r in spec.racks} | box.rack_answers
         checked = spec.model_copy(update={"racks": [stated[b] for b in sorted(stated)]})

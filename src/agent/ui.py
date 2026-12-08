@@ -19,24 +19,22 @@ Two steps, one page each, with a step bar on top:
 
 Planning and running each happen in a QThread of their own (workers.py), so the window stays responsive: the
 planner waits on the API, and the run needs its own asyncio event loop for Orca. They report back through Qt
-signals. The window's other parts have files of their own: the rack dialogs (rack_dialogs.py), the plan's Details
-and job summary (plan_view.py), and the settings and connection check (settings_dialog.py).
+signals. The window's other parts have files of their own: the conversation's HTML (chat_view.py), the rack panels
+(rack_panels.py), the plan's Details and job summary (plan_view.py), and the settings and connection check
+(settings_dialog.py).
 """
 
 from __future__ import annotations
 
-import html
-import re
 import logging
 import sys
 import time
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextDocument
+from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -54,25 +52,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .chat_view import conversation_html
 from .examples import all_examples
-from .plan_view import PlanDetails, job_html
-from .rack_dialogs import RackDeckDialog, RackSetupDialog, short_wells
+from .plan_view import PlanDetails
+from .rack_panels import QuestionPanel, RackSetupPanel, VialSelectionPanel, short_wells
 from .settings_dialog import ConnectionCheck, SettingsDialog
 from .workers import LayerWorker, PlanWorker, RunWorker
 from .inventory import ControllerInventory, DemoInventory
-from .planner import (
+from .planner.agent_loop import (
     PROVIDER_NAMES,
     PlanningError,
     needs_key,
     provider_of,
 )
-from .spec import WorkflowSpec
-from .validator import Report, validate
+from .planner.spec import WorkflowSpec
+from .planner.validator import Report, validate
 
-# a question card in the conversation pane: framed, so it reads as one block under the messages
-CARD_STYLE = """
-#card { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
-"""
 COLUMNS = ["Vial", "Process", "Status", "Code", "Grams", "°C", "Rules"]
 APP_NAME = (
     "Agentic lab automation"  # the title bar: the project's name, as in the README
@@ -170,11 +165,11 @@ class Window(QMainWindow):
         self.result = self.report = self.planner = self.runner = None
         self.demo_mcp = None  # the demo deck's MCP endpoint, once the demo deck has been planned against
         self.conversation: list = []  # the turns so far, to continue with an answer
-        self.answers: dict = {}  # what the person said in the dialogs so far in this conversation
+        self.answers: dict = {}  # what the person answered in the rack panels so far in this conversation
         self.activity: list = []  # what the conversation view shows, in order: (kind, text)
         self.plans: list = []  # each confirmed plan of the conversation, in order
         self.abandoned: list = []  # planners of conversations left while the AI was working
-        self.closing = False  # the window is closing: no more dialogs
+        self.closing = False  # the window is closing: no more question cards
         self.rows: dict[str, int] = {}
 
         # The window walks through two steps, one page at a time, with a step bar on top:
@@ -221,7 +216,7 @@ class Window(QMainWindow):
         self.card_slot = QWidget()
         card_layout = QVBoxLayout(self.card_slot)
         card_layout.setContentsMargins(0, 0, 0, 0)
-        self.card: QDialog | None = None  # the open question card, if any
+        self.card: QuestionPanel | None = None  # the open question card, if any
         describe_page = self._page(
             self.reply, self.card_slot, self.message, buttons_row
         )
@@ -326,40 +321,30 @@ class Window(QMainWindow):
         QTimer.singleShot(0, centre)  # runs inside exec(), once the dialog is on screen
         return dialog.exec()
 
-    def ask_in_chat(self, dialog: QDialog) -> int:
+    def ask_in_chat(self, panel: QuestionPanel) -> bool:
         """Show one of the AI's rack or vial questions as a card in the conversation pane, under the last message,
-        and wait until the person answers or skips it (the rest of the window stays live meanwhile). Returns the
-        dialog's result: Accepted for Answer, Rejected for Skip (or a window closing)."""
-        dialog.setWindowFlags(
-            Qt.Widget
-        )  # a widget in the page, not a window of its own
-        dialog.setObjectName("card")
-        dialog.setAttribute(Qt.WA_StyledBackground)
-        dialog.setStyleSheet(CARD_STYLE)
-        buttons = dialog.findChild(QDialogButtonBox)
-        if buttons is not None:
-            buttons.button(QDialogButtonBox.Ok).setText("Answer")
-            buttons.button(QDialogButtonBox.Cancel).setText("Skip")
-        self.card_slot.layout().addWidget(dialog)
-        dialog.adjustSize()
+        and wait until the person answers or skips it (the rest of the window stays live meanwhile). True for
+        Answer, False for Skip (or the window closing)."""
+        self.card_slot.layout().addWidget(panel)
+        panel.adjustSize()
         # the card takes the height its grid needs; the conversation above gives way while it is open
-        dialog.setMinimumHeight(dialog.sizeHint().height())
-        dialog.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.card = dialog
+        panel.setMinimumHeight(panel.sizeHint().height())
+        panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.card = panel
         waiting = QEventLoop()
-        dialog.finished.connect(waiting.quit)
-        dialog.show()
+        panel.finished.connect(waiting.quit)
+        panel.show()
         self.reply.verticalScrollBar().setValue(
             self.reply.verticalScrollBar().maximum()
         )
         if self.closing:
-            dialog.reject()
+            panel.skip()
         else:
             waiting.exec()
         self.card = None
-        dialog.hide()
-        dialog.setParent(None)  # off the page now; the caller still reads its answer
-        return dialog.result()
+        panel.hide()
+        panel.setParent(None)  # off the page now; the caller still reads its answer
+        return panel.answered
 
     def _page(self, *parts) -> QWidget:
         page, layout = QWidget(), QVBoxLayout()
@@ -519,9 +504,9 @@ class Window(QMainWindow):
         """Closing the window ends its threads first: a QThread destroyed while it runs aborts the whole process.
         A run is asked to stop (Orca aborts it); the planner, the driver-layer build and planners of left
         conversations are only ever waiting on the network, so they are given a moment, then ended."""
-        self.closing = True  # a rack question arriving now gets no dialog
+        self.closing = True  # a rack question arriving now gets no card
         if self.card is not None:  # an open question card counts as skipped
-            self.card.reject()
+            self.card.skip()
         if self.runner is not None and self.runner.isRunning():
             self.runner.stop()
         workers = [self.runner, self.planner, self.layer_worker, *self.abandoned]
@@ -651,15 +636,15 @@ class Window(QMainWindow):
         self.planner.start()
 
     def answer_rack(self, box: dict) -> None:
-        """The AI asks about the deck: what stands in some bays (all in one dialog, a tab per bay) or which of a
+        """The AI asks about the deck: what stands in some bays (all in one panel, a tab per bay) or which of a
         bay's vials to work on. Show it as a card in the conversation and put the person's answer into `box` (nothing when they cancel).
         Runs on the window's thread; the planner waits."""
         if self._from_abandoned() or self.closing:
             return
         choosing = box.get("purpose") == "select"
-        dialog = RackSetupDialog(box, self) if choosing else RackDeckDialog(box, self)
+        panel = VialSelectionPanel(box, self) if choosing else RackSetupPanel(box, self)
         bays = [box["bay"]] if choosing else [b["bay"] for b in box["bays"]]
-        if self.ask_in_chat(dialog) != QDialog.Accepted:
+        if not self.ask_in_chat(panel):
             self.activity.append(
                 (
                     "you",
@@ -667,7 +652,7 @@ class Window(QMainWindow):
                 )
             )
             return
-        box["answer"] = answer = dialog.answer()
+        box["answer"] = answer = panel.answer()
         if choosing:  # a choice, not what the rack holds
             wells, role = answer["wells"], box.get("role") or "source"
             shown = f": {short_wells(wells)}" if wells else ""
@@ -757,61 +742,15 @@ class Window(QMainWindow):
     def _show_conversation(self, planning: bool = False) -> None:
         """Everything so far, in order, newest last, as a chat: your messages on the right, the AI's replies on the
         left, its tool calls as small grey lines between them. `planning`: the AI is still working."""
-        palette = self.reply.palette()
-        base, accent = palette.color(QPalette.Base), palette.color(QPalette.Highlight)
-        mine = _mix(base, accent, 0.25).name()  # a light (or dark) tint of the accent
-        theirs = palette.color(QPalette.AlternateBase).name()
-        confirmed = _mix(
-            base, QColor("#2e7d32"), 0.25
-        ).name()  # a plan marked ready: the pill's green, light
-        blocks, plans = [], 0
-        runnable = (
-            not self.demo_deck.isChecked()
-        )  # a demo-deck plan can be reviewed, not run
-        for kind, text in self.activity:
-            if kind == "you":
-                blocks.append(
-                    _bubble(html.escape(text).replace("\n", "<br>"), mine, right=True)
-                )
-            elif kind == "you_doc":  # a request written as a document (an .md example)
-                blocks.append(_bubble(_markdown_html(text), mine, right=True))
-            elif (
-                kind == "plan"
-            ):  # a confirmed plan: green, its size, Details and Run this
-                result = self.plans[plans]
-                run = (
-                    (
-                        f'&nbsp;&nbsp; <a href="run:{plans}" style="color: white; background-color: #2e7d32; '
-                        f'text-decoration: none; font-weight: 600">&nbsp; Run this ▶ &nbsp;</a>'
-                    )
-                    if runnable
-                    else ""
-                )
-                links = (
-                    f'<p align="right"><a href="details:{plans}">Details</a>{run}</p>'
-                )
-                job = f'<p style="font-size: small">{job_html(result.spec, result.report)}</p>'
-                blocks.append(
-                    _bubble(_markdown_html(text) + job + links, confirmed, right=False)
-                )
-                plans += 1
-            elif kind == "ai":
-                blocks.append(_bubble(_markdown_html(text), theirs, right=False))
-            elif kind == "tool":
-                blocks.append(
-                    f'<p style="color: gray; font-size: small; margin: 2px 10px">AI calls '
-                    f"<code>{html.escape(text)}</code></p>"
-                )
-            else:
-                blocks.append(
-                    f'<p style="color: #c62828; margin: 6px 10px"><b>Planning failed:</b> '
-                    f"{html.escape(text)}</p>"
-                )
-        if planning:
-            blocks.append(
-                '<p style="color: gray; margin: 6px 10px"><i>AI is planning ...</i></p>'
+        self.reply.setHtml(
+            conversation_html(
+                self.activity,
+                self.plans,
+                self.reply.palette(),
+                runnable=not self.demo_deck.isChecked(),  # a demo-deck plan can be reviewed, not run
+                planning=planning,
             )
-        self.reply.setHtml("".join(blocks))
+        )
         self.message.setPlaceholderText(
             "" if self.activity else FIRST_MESSAGE_HINT
         )  # the hint only before it starts
@@ -901,7 +840,7 @@ class Window(QMainWindow):
         )
 
     def _fill_table(self, spec: WorkflowSpec, report: Report) -> None:
-        from .compiler import vial_name
+        from .scheduler.compiler import vial_name
 
         self.table.setRowCount(0)
         self.rows = {}
@@ -989,33 +928,6 @@ class Window(QMainWindow):
         self.run_button.setText(
             "Run again" if outcome == "completed" else "Run on the cell"
         )
-
-
-# A well button: light and quiet when empty, a strong green with bold white text when it holds a vial, the same in
-# light and dark mode so a filled well is never mistaken for an empty one.
-def _mix(a: QColor, b: QColor, share: float) -> QColor:
-    return QColor(
-        *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))
-    )
-
-
-def _markdown_html(text: str) -> str:
-    """The AI's Markdown as an HTML fragment (Qt's own Markdown reader), to sit inside a chat bubble."""
-    doc = QTextDocument()
-    doc.setMarkdown(text)
-    body = re.search(r"<body[^>]*>(.*)</body>", doc.toHtml(), re.S)
-    return body.group(1) if body else html.escape(text)
-
-
-def _bubble(inner: str, colour: str, right: bool) -> str:
-    """One chat message: a full-width row with the message in a coloured cell, pushed to the right (yours) or
-    left (the AI's) by an empty cell."""
-    cell = f'<td bgcolor="{colour}" style="padding: 8px">{inner}</td>'
-    gap = '<td width="18%"></td>'
-    return (
-        f'<table width="100%" cellspacing="6" cellpadding="8"><tr>{gap + cell if right else cell + gap}'
-        f"</tr></table>"
-    )
 
 
 def _num(value, digits: int) -> str:

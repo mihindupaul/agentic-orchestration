@@ -40,7 +40,7 @@ never work -> `DriverRejectedError`; a lost vial or arm fault -> `DriverError`; 
 data.
 
 ## Running Orca in-process
-The planning agent's compiler (`src/agent/compiler.py`) builds an Orca topology and workflow from each plan on
+The planning agent's compiler (`src/agent/scheduler/compiler.py`) builds an Orca topology and workflow from each plan on
 the driver layer: the layer's arm and instruments (used, never created), the rack wells the plan uses, and one
 thread per vial. A step runs at the instrument that offers its operation; a plan that needs an operation no
 instrument offers does not compile.

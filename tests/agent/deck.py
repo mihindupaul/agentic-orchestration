@@ -2,7 +2,7 @@
 it (`spec.racks`). `DEMO` is the 96-position part of the simulator's demo deck (`make sim-reset`): full racks in bays
 2 and 3, an empty one in bay 8."""
 
-from agent.spec import RackSetup, WorkflowSpec
+from agent.planner.spec import RackSetup, WorkflowSpec
 from controller.labware import RACK_TYPES
 
 DEMO = {2: None, 3: None, 8: []}  # bay -> wells holding a vial; None: a full rack
@@ -33,7 +33,7 @@ def described(spec, deck: dict | None = None, kind: str = "sbs96"):
 def check(spec, deck: dict | None = None):
     """The validator's report on `spec` with `deck` said to stand there (default: the demo deck)."""
     from agent.inventory import DemoInventory
-    from agent.validator import validate
+    from agent.planner.validator import validate
 
     if isinstance(spec, dict):
         spec = WorkflowSpec.model_validate(spec)

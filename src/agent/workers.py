@@ -14,14 +14,14 @@ import json
 
 from PySide6.QtCore import QThread, Signal
 
-from .planner import (
+from .planner.agent_loop import (
     MODEL,
     PROVIDER_NAMES,
     PlanningError,
     plan_workflow,
 )
-from .spec import WorkflowSpec
-from .validator import Report
+from .planner.spec import WorkflowSpec
+from .planner.validator import Report
 
 
 class PlanWorker(QThread):
@@ -126,7 +126,7 @@ class RunWorker(QThread):
         self.stopping = False
 
     def run(self) -> None:
-        from .compiler import compile_spec, run
+        from .scheduler.compiler import compile_spec, run
 
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)

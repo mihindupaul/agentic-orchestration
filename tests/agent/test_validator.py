@@ -11,8 +11,8 @@ from agent.inventory import DemoInventory  # noqa: E402
 from controller.labware import SBS96  # noqa: E402
 
 ALL_WELLS = SBS96.wells()  # a full rack, as the demo cell's racks are
-from agent.spec import WorkflowSpec  # noqa: E402
-from agent.validator import validate  # noqa: E402, F401
+from agent.planner.spec import WorkflowSpec  # noqa: E402
+from agent.planner.validator import validate  # noqa: E402, F401
 from deck import check, described  # noqa: E402
 
 
@@ -89,7 +89,7 @@ def test_two_processes_may_not_share_vials_or_destination_wells():
 def test_submit_workflow_returns_deck_errors_for_the_ai_to_fix():
     from pydantic_ai import ModelRetry
 
-    from agent.tools import PlanBox, make_tools
+    from agent.planner.tools import PlanBox, make_tools
 
     from agent.inventory import DemoInventory
 
@@ -205,7 +205,7 @@ def test_another_rack_and_another_cell_change_what_is_accepted():
     import copy
 
     from agent.inventory import DemoInventory
-    from agent.validator import validate
+    from agent.planner.validator import validate
     from controller.cell import DemoCell
 
     class HotterLimit(DemoInventory):
@@ -322,7 +322,7 @@ def routed(
 
 
 def test_a_route_decides_where_a_vial_goes_and_falls_back_to_the_destination():
-    from agent.spec import decide_route
+    from agent.planner.spec import decide_route
 
     process = routed().processes[0]
     assert decide_route(process, {"grams": 2.3})[0].bay == 8
